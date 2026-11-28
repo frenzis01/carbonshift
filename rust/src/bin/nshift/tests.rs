@@ -206,6 +206,7 @@ fn online_batch_sizes_absent_defaults_to_none() {
     assert_eq!(bcfg.batch_sizes, vec![1, 4]);
     assert_eq!(bcfg.aco_n_ants, 40);
     assert_eq!(bcfg.aco_n_iterations, 10);
+    assert!(!bcfg.two_f_dominance_pruning);
 }
 
 #[test]
@@ -214,6 +215,7 @@ fn online_batch_sizes_explicit_value_is_parsed() {
         "explicit",
         r#"{"batch_sizes": [], "scenario_path": "s.json", "output_dir": "out",
                 "runner": {"online_batch_sizes": [1, 6, 12],
+                           "two_f_dominance_pruning": true,
                            "aco_n_ants": 24, "aco_n_iterations": 8}}"#,
     );
     let bcfg = load_benchmark_config(&path);
@@ -222,6 +224,7 @@ fn online_batch_sizes_explicit_value_is_parsed() {
     assert!(bcfg.batch_sizes.is_empty());
     assert_eq!(bcfg.aco_n_ants, 24);
     assert_eq!(bcfg.aco_n_iterations, 8);
+    assert!(bcfg.two_f_dominance_pruning);
 }
 
 #[test]
@@ -262,6 +265,7 @@ fn online_batch_sizes_sweep_for_all_supported_strategies() {
         "bandit",
         "hazard",
         "singleton_best",
+        "2f",
         "random_slotflav",
         "random_flav",
     ] {
@@ -368,6 +372,14 @@ fn offline_strategy_names_resolve_to_common_engine_names() {
         canonical_offline_engine_name("offline_random_flav").unwrap(),
         ("arrival_slot", "offline_random_flav")
     );
+    assert_eq!(
+        canonical_offline_engine_name("offline_2f").unwrap(),
+        ("offline_2f", "offline_2f")
+    );
+    assert_eq!(
+        canonical_offline_engine_name("2f").unwrap(),
+        ("offline_2f", "offline_2f")
+    );
     assert!(canonical_offline_engine_name("offline_random_slot").is_err());
     assert!(canonical_offline_engine_name("offline_arrival_slot").is_err());
     assert!(canonical_offline_engine_name("random_slot").is_err());
@@ -385,11 +397,64 @@ fn offline_strategy_names_resolve_to_common_engine_names() {
         "singleton_best",
         "singleton_best_accurate",
         "hazard",
+        "2f",
+        "offline_2f",
         "bandit",
         "ant_colony",
     ] {
         assert!(registry.create(name, scope.clone()).is_ok());
     }
+}
+
+#[test]
+fn offline_2f_runs_profile_flavour_greedy_coloring() {
+    let scenario = make_scenario(
+        vec![make_request(1, 0, 0), make_request(2, 1, 1)],
+        vec![10.0, 1.0],
+    );
+    let mut config = Config::default();
+    config.total_slots = 2;
+    config.error_window_past = 0;
+    config.error_window_future = 1;
+    config.max_error_threshold = 5.0;
+    config.global_error_constraint_enabled = false;
+    config.carbon_cost_duration_scale = 1.0;
+    config.capacity_tiers = vec![CapacityTier {
+        max_requests: None,
+        multiplier: 1.0,
+    }];
+    config.flavours = vec![
+        Flavour {
+            name: "CustomSlow".to_owned(),
+            error: 0.0,
+            duration: 10.0,
+        },
+        Flavour {
+            name: "CustomFast".to_owned(),
+            error: 5.0,
+            duration: 1.0,
+        },
+    ];
+    let registry = build_solver_registry(&config, 42).unwrap();
+
+    let (assignments, summary) = run_strategy(
+        &registry,
+        "offline_2f",
+        &scenario,
+        &config,
+        60.0,
+        false,
+        1.0,
+    )
+    .unwrap();
+
+    assert_eq!(assignments.len(), 2);
+    assert!(
+        assignments
+            .iter()
+            .all(|assignment| assignment.flavour_name == "CustomFast")
+    );
+    assert_eq!(summary.execution_mode, "offline_2f");
 }
 
 #[test]
@@ -588,7 +653,7 @@ fn online_request_level_solvers_batch_and_report_stats_without_log_files() {
         (0..6).map(|id| make_request(id, 0, 1)).collect(),
         vec![100.0, 50.0],
     );
-    for strategy in ["bandit", "hazard", "singleton_best"] {
+    for strategy in ["bandit", "hazard", "singleton_best", "2f"] {
         let mut config = Config::default();
         config.total_slots = 2;
         config.slot_duration_seconds = 60.0;

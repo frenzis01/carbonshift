@@ -311,6 +311,49 @@ fn common_solve_input_uses_global_fixed_occupancy_and_profile_only_errors() {
 }
 
 #[test]
+fn common_solve_input_activates_hard_cumulative_limit_before_threshold_is_exceeded() {
+    let config = make_config(|_| {});
+    let mut qos_profile = profile(
+        "hard-cumulative",
+        "text_generation",
+        config.flavours.clone(),
+        config.max_error_threshold,
+    );
+    Arc::make_mut(&mut qos_profile).cumulative_error.enabled = true;
+    Arc::make_mut(&mut qos_profile).cumulative_error.hard = true;
+    let profile_id = qos_profile.profile_id.clone();
+
+    let shared_state = SharedState::new();
+    shared_state.add_assignments(vec![Assignment::new_for_profile(
+        1,
+        0,
+        "Balanced".to_owned(),
+        1.0,
+        2.5,
+        30.0,
+        Some(0),
+        Some(4),
+        profile_id,
+    )]);
+
+    let request = Request::new_for_qos_profile(2, 0, 4, qos_profile.clone());
+    let assignment = config.assignment_policy_for_profile(&qos_profile);
+    let snapshot = shared_state.snapshot_for_solver();
+    let input = super::input::build_solve_input_from_snapshot(
+        0,
+        &[request],
+        &snapshot,
+        &assignment,
+        &flat_forecast(config.total_slots, 100.0),
+    )
+    .unwrap();
+
+    assert_eq!(input.qos.cumulative_err.count, 1.0);
+    assert_eq!(input.qos.cumulative_err.sum, 2.5);
+    assert!(input.qos.cumulative_error_constraint_active);
+}
+
+#[test]
 fn common_solve_input_keeps_real_decayed_history() {
     let config = make_config(|config| {
         config.error_window_past = 1;

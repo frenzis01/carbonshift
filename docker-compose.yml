@@ -17,6 +17,7 @@ services:
       PROVIDER_EPOCH: "${PROVIDER_EPOCH:-2020-01-01T00:00:00+00:00}"
       MANUAL_CLOCK: "${MANUAL_CLOCK:-1}"
       DISPATCHER_POLL_INTERVAL_MS: "${DISPATCHER_POLL_INTERVAL_MS:-200}"
+      TWO_F_DOMINANCE_PRUNING: "${TWO_F_DOMINANCE_PRUNING:-0}"
       # Lower this (e.g. 0.3) when MANUAL_CLOCK=1: submissions routinely
       # aren't scheduled within the default 5s poll in emulation mode, so
       # every /v1/requests call would otherwise block for the full timeout.

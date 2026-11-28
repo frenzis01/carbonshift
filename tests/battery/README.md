@@ -135,6 +135,14 @@ once per scenario:
   is exhaustive over that request's candidates, not over complete schedules.
 - `offline_singleton_best_accurate`: uses the lowest-error flavour only, then scans feasible
   slots for the least-carbon-cost assignment.
+- `offline_2f`: fixes slots in EDF order using CI and capacity tiers, then
+  colors requests greedily in descending slot-cost order. For each request it
+  chooses the cheapest flavour that leaves a minimum-error feasible completion
+  under the active global cumulative error limit. Offline 2F intentionally
+  ignores sliding-window history. It avoids request-level permutation search,
+  but is not guaranteed to find the globally cheapest coloring. If even the
+  all-minimum-error coloring violates the global limit, the marked
+  minimum-error fallback is used.
 - `offline_random_slotflav` and `offline_random_flav`: reference random assignments.
   They choose a random flavour while both the cumulative and current-slot-centered
   window averages are at or below the threshold; once either is above it, they
@@ -156,11 +164,18 @@ once per scenario:
 - `bandit` and `ant_colony`: use the common engine kernels, with a fresh
   runtime and learned state for each run. The live scheduler and offline
   runner use the same common engine registry.
+- `2f`: uses fixed placements, aggregate flavour distributions, and exact
+  rearrangement assignment. It exhaustively enumerates feasible distributions
+  and caches complete count-vector sets by batch size and flavour count, up to
+  a 2,000-distribution total. Larger sets are still exhaustively searched but
+  are not cached. The optional `two_f_dominance_pruning` setting defaults to
+  `false`; `run_battery.py` accepts it at the top level, and the live service
+  reads `TWO_F_DOMINANCE_PRUNING`.
 
 ## Online strategies
 
-Set `hazard`, `bandit`, `ant_colony`, `singleton_best`, `random_slotflav`, or
-`random_flav` in
+Set `hazard`, `bandit`, `ant_colony`, `singleton_best`, `2f`,
+`random_slotflav`, or `random_flav` in
 `online_strategies` to run it through the streaming scheduler. The same engine
 implementations are available offline through `additional_strategies`.
 
@@ -178,7 +193,7 @@ and chooses a random flavour. Offline configuration uses the corresponding
 `random_slot` / `arrival_slot` and `offline_random_slot` /
 `offline_arrival_slot` policy names are rejected by nshift.
 
-`ant_colony`, `bandit`, `hazard`, `singleton_best`, `random_slotflav`, and
+`ant_colony`, `bandit`, `hazard`, `singleton_best`, `2f`, `random_slotflav`, and
 `random_flav` use the
 `online_batch_sizes` sweep. Batch size changes when request-level strategies
 observe committed feedback, so compare both runtime and scheduling quality.

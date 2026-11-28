@@ -14,14 +14,14 @@ runs the Rust solver across three independent, individually-toggleable phases:
 
   1. DP        – sweeps `batch_sizes`. Skipped entirely if the list is empty.
   2. Online    – runs `online_strategies` (e.g. "bandit", "ant_colony",
-                 "singleton_best", "hazard", "random_slotflav", "random_flav").
-                 ant_colony, bandit, hazard, singleton_best, random_slotflav, and random_flav sweep
+                 "singleton_best", "hazard", "2f", "random_slotflav", "random_flav").
+                 ant_colony, bandit, hazard, singleton_best, 2f, random_slotflav, and random_flav sweep
                  `online_batch_sizes` (falls back to `batch_sizes` if absent).
                  Skipped if `online_strategies` is empty.
                  Independent of the DP phase/`batch_sizes` — e.g. set
                  `batch_sizes: []` to sweep online strategies without running DP.
   3. Offline   – runs `additional_strategies` (e.g. "offline_singleton_best",
-                 "offline_singleton_best_accurate", "hazard", "ant_colony", "bandit") once per scenario, with no batch-size
+                 "offline_singleton_best_accurate", "offline_2f", "hazard", "ant_colony", "bandit") once per scenario, with no batch-size
                  or DP-phase dependency. Skipped if `additional_strategies` is
                  empty.
 
@@ -41,15 +41,15 @@ trim_future_assignments: bool – optional; when true, extends each scenario's
                                      outcomes back to that original horizon.
 batch_sizes          : list[int]   – DP phase N values to benchmark; [] skips DP.
 online_strategies    : list[str]   – online strategies to run (e.g. "bandit", "ant_colony",
-                                     "singleton_best", "hazard", "random_slotflav", "random_flav");
+                                     "singleton_best", "hazard", "2f", "random_slotflav", "random_flav");
                                      [] skips the online phase.
 online_batch_sizes   : list[int]   – N sweep for online_strategies; falls back to
                                      `batch_sizes` when omitted. ant_colony, bandit,
-                                     hazard, singleton_best, random_slotflav, and random_flav use
+                                     hazard, singleton_best, 2f, random_slotflav, and random_flav use
                                      this sweep.
 additional_strategies: list[str]   – offline strategies to run once per scenario
                                      (e.g. "offline_singleton_best", "offline_singleton_best_accurate",
-                                     "offline_random_slotflav", "offline_random_flav", "hazard",
+                                     "offline_random_slotflav", "offline_random_flav", "offline_2f", "hazard",
                                      "ant_colony", "bandit"); [] skips the
                                    offline phase.
                                      "hazard" samples flavours toward the configured mean
@@ -78,6 +78,8 @@ scenarios            : list        – each entry has:
     carbon_pattern      : str     – "sinusoidal" (default) or "flat", independent of
                                      input_pattern. Flat uses a constant midpoint CI baseline
                                      with deterministic bounded ±10% jitter.
+    two_f_dominance_pruning: bool – optional; enable exact Online 2F dominance pruning
+                                         (default false)
     carbon_request_alignment: str  – sinusoidal-only relationship to the carbon wave:
                                      "in-phase", "phase-opposition", "phase-shifted"
     carbon_phase_shift_fraction: float – shifted-wave offset in [0.0, 0.5]
@@ -220,6 +222,7 @@ def _write_rust_config(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
+    two_f_dominance_pruning: bool = False,
 ) -> Path:
     """Write a temporary nshift config.json; caller is responsible for deletion."""
     fd, tmp = tempfile.mkstemp(suffix=".json")
@@ -231,6 +234,7 @@ def _write_rust_config(
         "max_batch_solver_parallelism": max_batch_solver_parallelism,
         "aco_n_ants": aco_n_ants,
         "aco_n_iterations": aco_n_iterations,
+        "two_f_dominance_pruning": two_f_dominance_pruning,
     }
     if flavours:
         runner["flavours"] = flavours
@@ -694,6 +698,7 @@ def _run_online_phase(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
+    two_f_dominance_pruning: bool = False,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run `online_strategies` once, independent of the DP phase (`batch_sizes`
     is always `[]` for this invocation — see `online_batch_sizes` instead).
@@ -714,6 +719,7 @@ def _run_online_phase(
         flavours=flavours,
         aco_n_ants=aco_n_ants,
         aco_n_iterations=aco_n_iterations,
+        two_f_dominance_pruning=two_f_dominance_pruning,
     )
     _run_rust_binary(rust_binary, tmp_config)
 
@@ -758,6 +764,7 @@ def _run_offline_phase(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
+    two_f_dominance_pruning: bool = False,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run `additional_strategies` once per scenario, independently of DP batches."""
     all_rows: List[Dict[str, Any]] = []
@@ -775,6 +782,7 @@ def _run_offline_phase(
         flavours=flavours,
         aco_n_ants=aco_n_ants,
         aco_n_iterations=aco_n_iterations,
+        two_f_dominance_pruning=two_f_dominance_pruning,
     )
     _run_rust_binary(rust_binary, tmp_config)
 
@@ -1067,6 +1075,7 @@ def run_battery(config_path: Path) -> None:
     )
     aco_n_ants = int(cfg.get("aco_n_ants", DEFAULT_ACO_N_ANTS))
     aco_n_iterations = int(cfg.get("aco_n_iterations", DEFAULT_ACO_N_ITERATIONS))
+    two_f_dominance_pruning = bool(cfg.get("two_f_dominance_pruning", False))
     realtime_slots = bool(cfg.get("realtime_slots", DEFAULT_REALTIME_SLOTS))
     realtime_speed_scale = float(cfg.get("realtime_speed_scale", DEFAULT_REALTIME_SPEED_SCALE))
     trim_future_assignments = bool(cfg.get("trim_future_assignments", False))
@@ -1191,6 +1200,7 @@ def run_battery(config_path: Path) -> None:
                 flavours=flavours,
                 aco_n_ants=aco_n_ants,
                 aco_n_iterations=aco_n_iterations,
+                two_f_dominance_pruning=two_f_dominance_pruning,
             )
             all_rows.extend(rows)
             per_n_timing_rows.extend(n_timings)
@@ -1205,6 +1215,7 @@ def run_battery(config_path: Path) -> None:
                 flavours=flavours,
                 aco_n_ants=aco_n_ants,
                 aco_n_iterations=aco_n_iterations,
+                two_f_dominance_pruning=two_f_dominance_pruning,
             )
             all_rows.extend(rows)
             per_n_timing_rows.extend(n_timings)

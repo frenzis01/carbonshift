@@ -6,15 +6,16 @@ Each phase of the Rust battery harness (see run_battery.py's module docstring)
 is sensitive to a different subset of runtime knobs:
 
   - Every online strategy is sensitive to `max_batch_solver_parallelism`.
-  - The `online` phase is the joint-batch ACO sweep.
+  - The `online` phase is the joint-batch ACO and 2F sweep.
   - The `per_request` phase keeps Bandit, singleton-best, Hazard, and the two
     random-reference policies grouped by their request-level decision policy,
     while sweeping their batch size.
     A batch still processes requests sequentially where the algorithm does so;
     it changes how often scheduler setup and committed feedback occur.
   - offline strategies (offline_singleton_best, offline_singleton_best_accurate,
-    hazard, bandit, ant_colony): run each scenario synchronously, without the
-    online worker pool, and are insensitive to online worker parallelism.
+    offline_2f, hazard, bandit, ant_colony): run each scenario synchronously,
+    without the online worker pool, and are insensitive to online worker
+    parallelism.
 
 Sweeping every knob against every phase (the old flat PARAM_GRID behaviour)
 therefore re-runs each phase many times for knobs that cannot change its
@@ -101,15 +102,18 @@ DP_CONTENT: Dict[str, Any] = {
     # "batch_sizes": [6, 8, 10, 12, 16, 22],
     # "batch_sizes": [8,10,22],
     # "batch_sizes": [1,4,6,8,22],
-    "batch_sizes": [1,],
+    "batch_sizes": [1,4,6,8,16],
     "online_strategies": [],
     "additional_strategies": [],
 }
 
-SWARM_ONLINE_CONTENT: Dict[str, Any] = {
+BATCH_ONLINE_CONTENT: Dict[str, Any] = {
     "batch_sizes": [],
-    "online_strategies": ["ant_colony"],
-    "online_batch_sizes": [8],
+    "online_strategies": [
+        # "ant_colony",
+        "2f"
+        ],
+    "online_batch_sizes": [200,500,1000,5000],
     "additional_strategies": [],
 }
 
@@ -131,6 +135,7 @@ OFFLINE_CONTENT: Dict[str, Any] = {
     "online_strategies": [],
     "additional_strategies": [
         "offline_singleton_best",
+        "offline_2f",
         # "offline_singleton_best_accurate",
         # "offline_random_slotflav",
         # "offline_random_flav",
@@ -158,19 +163,19 @@ _SCENARIO_WAVE_SUFFIX = re.compile(
 # available solver choices for a test run.
 FLAVOURS: List[Dict[str, Any]] = [
     {"name": "Accurate", "error": 0.0, "duration_sec": 60.0},
-    # {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
-    # {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
+    {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
+    {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
 ]
 
 # TODO: better assess
 APPEND_SUFFIX_TO_SCENARIOS = True
 
-BATTERY_ID_PREFIX = "T54"
+BATTERY_ID_PREFIX = "T08"
 
 # Select which supported scenario pattern(s) the default sweep runs.
-INPUT_PATTERNS = ("flat",)
+INPUT_PATTERNS = ("sinusoidal",)
 # Independent CI pattern(s); use ("flat",) for a flat baseline with ±10% jitter.
-CARBON_PATTERNS = ("flat",)
+CARBON_PATTERNS = ("sinusoidal",)
 # Sinusoidal-only relationship, shift amount, and request-wave orientation.
 # "in-phase"
 # "phase_opposition"
@@ -195,7 +200,7 @@ _PARALLELISM_X_THRESHOLD = [
 
 PHASES: Dict[str, PhaseGrid] = {
     "dp": PhaseGrid("dp", DP_CONTENT, _PARALLELISM_X_THRESHOLD),
-    "online": PhaseGrid("online", SWARM_ONLINE_CONTENT, _PARALLELISM_X_THRESHOLD),
+    "online": PhaseGrid("online", BATCH_ONLINE_CONTENT, _PARALLELISM_X_THRESHOLD),
     "per_request": PhaseGrid(
         "per_request", PER_REQUEST_ONLINE_CONTENT, _PARALLELISM_X_THRESHOLD
     ),

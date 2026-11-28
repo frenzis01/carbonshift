@@ -218,6 +218,21 @@ impl ProposedPlacement {
             origin: PlacementOrigin::InfeasibilityFallback,
         }
     }
+
+    /// Build a best-effort placement after QoS infeasibility for already-late work.
+    pub fn late_infeasibility_fallback(
+        req_id: u64,
+        scheduled_slot: i32,
+        flavour_name: String,
+    ) -> Self {
+        Self {
+            req_id,
+            scheduled_slot,
+            flavour_name,
+            late: true,
+            origin: PlacementOrigin::InfeasibilityFallback,
+        }
+    }
 }
 
 //  The algorithm's common, price-independent output

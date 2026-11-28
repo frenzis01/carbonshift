@@ -82,6 +82,37 @@ def test_battery_runner_forwards_aco_defaults_to_nshift(tmp_path):
     assert config["runner"]["aco_n_iterations"] == 6
 
 
+def test_battery_runner_forwards_online_two_f_dominance_pruning(tmp_path):
+    config_path = rb._write_rust_config(
+        tmp_path / "scenario.json",
+        [],
+        tmp_path / "output",
+        False,
+        two_f_dominance_pruning=True,
+    )
+    try:
+        config = json.loads(config_path.read_text())
+    finally:
+        config_path.unlink(missing_ok=True)
+
+    assert config["runner"]["two_f_dominance_pruning"] is True
+
+
+def test_battery_runner_defaults_online_two_f_dominance_pruning(tmp_path):
+    config_path = rb._write_rust_config(
+        tmp_path / "scenario.json",
+        [],
+        tmp_path / "output",
+        False,
+    )
+    try:
+        config = json.loads(config_path.read_text())
+    finally:
+        config_path.unlink(missing_ok=True)
+
+    assert config["runner"]["two_f_dominance_pruning"] is False
+
+
 def test_carbon_saving_formatter_reports_amount_and_percentage():
     result_row = {
         "baseline_carbon_cost": 1000.0,

@@ -104,10 +104,11 @@ pub(super) fn build_solve_input_from_snapshot(
     let baseline =
         augment_with_decayed_past(current_slot, baseline, &profile_id, assignment, snapshot);
 
-    let cumulative_error_constraint_active = assignment.global_error_constraint_enabled
-        && assignment.global_error_constraint_hard
-        && profile_stats.count > 0
-        && profile_stats.avg > assignment.max_error_threshold;
+    // A hard cumulative limit is a guardrail, not a recovery trigger. Keep it
+    // active before the running average reaches the threshold so a batch
+    // cannot overshoot the limit while the solver believes it is inactive.
+    let cumulative_error_constraint_active =
+        assignment.global_error_constraint_enabled && assignment.global_error_constraint_hard;
 
     Ok(SolveInput {
         current_slot,

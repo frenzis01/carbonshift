@@ -41,7 +41,13 @@ pub(super) fn build_solver_registry(
         timeout_secs: config.solver.dp_timeout,
     };
     let mut registry = SolverRegistry::default();
-    register_all_solvers(&mut registry, dp_config, &config.swarm, hazard_seed)?;
+    register_all_solvers(
+        &mut registry,
+        dp_config,
+        &config.swarm,
+        hazard_seed,
+        config.solver.two_f_dominance_pruning,
+    )?;
     Ok(registry)
 }
 
@@ -460,6 +466,7 @@ pub(super) fn canonical_offline_engine_name(
         "singleton_best_accurate" => Ok(("singleton_best_accurate", "singleton_best_accurate")),
         "offline_random_slotflav" => Ok(("random_slot", "offline_random_slotflav")),
         "offline_random_flav" => Ok(("arrival_slot", "offline_random_flav")),
+        "2f" | "offline_2f" => Ok(("offline_2f", "offline_2f")),
         "hazard" => Ok(("hazard", "hazard")),
         "dp" => Ok(("dp", "dp")),
         "bandit" => Ok(("bandit", "bandit")),

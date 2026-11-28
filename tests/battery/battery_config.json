@@ -3,25 +3,21 @@
   "_phases_comment": "Each phase is independently toggled by leaving its content list(s) empty: DP runs only if batch_sizes is non-empty; online runs only if online_strategies is non-empty; offline runs only if additional_strategies is non-empty. See tests/battery/multiple_runs.py for phase-aware parameter grids that avoid redundantly re-running phases a given knob doesn't affect.",
   "_trim_future_assignments_comment": "Optional. When true, requests are still generated only in each scenario's total_slots, but the planning horizon and carbon forecast extend by ERROR_WINDOW_FUTURE slots. Assignments and request-level metrics beyond the configured total_slots are trimmed; reqs_in counts scenario inputs and reqs_out counts retained assignments.",
   "trim_future_assignments": true,
+  "_two_f_dominance_pruning_comment": "Optional Online 2F dominance pruning. Defaults to false; Offline 2F does not use it.",
+  "two_f_dominance_pruning": false,
   "_input_pattern_comment": "Simulation-only request pattern: sinusoidal follows the daylight load wave; flat keeps a nearly constant rate with seeded 5%-of-rate slot-count jitter and the same rounded horizon total. Sinusoidal scenarios may also set carbon_request_alignment (in-phase, phase-opposition, phase-shifted), carbon_phase_shift_fraction (0.0-0.5), and request_pattern_start (low/high). Both retain random sub-slot arrival times. This does not configure client emulation.",
-  "battery_id": "T40_sine_IP_L_offline_0",
+  "battery_id": "T08_sine_IP_L_online_0",
   "batch_sizes": [],
-  "online_strategies": [],
+  "online_strategies": [
+    "2f"
+  ],
   "_online_batch_sizes_comment": "Batch sizes swept ONLY by online_strategies, independent of the DP phase's batch_sizes above. Omit to fall back to batch_sizes. ant_colony, bandit, hazard, and singleton_best use this sweep.",
   "online_batch_sizes__": [
     1,
     4,
     8
   ],
-  "additional_strategies": [
-    "offline_singleton_best",
-    "offline_singleton_best_accurate",
-    "offline_random_slotflav",
-    "offline_random_flav",
-    "hazard",
-    "bandit",
-    "ant_colony"
-  ],
+  "additional_strategies": [],
   "_flavours_comment": "Optional flavour override shared by the baseline and every enabled phase/scenario. Edit this list to use any subset (for example, keep only Accurate), or set flavours to null to use nshift's built-in defaults.",
   "flavours": [
     {
@@ -43,7 +39,7 @@
   "rust_binary_path": "rust/target/release/nshift",
   "output_dir": "tests/battery/results",
   "_runtime_knobs_comment": "Runtime knobs below mirror the Rust solver configuration; omit them to use the documented defaults.",
-  "max_batch_solver_parallelism": 20,
+  "max_batch_solver_parallelism": 1,
   "_aco_search_comment": "nshift simulation ACO defaults. Each batch automatically scales down ants and iterations, preserving their ratio, if their product exceeds future-window slots * flavours * batch size. The live service does not use this cap.",
   "aco_n_ants": 10,
   "aco_n_iterations": 3,
@@ -70,10 +66,11 @@
           "multiplier": 5.0
         }
       ],
-      "max_error_threshold": 0.0,
+      "max_error_threshold": 4.0,
       "carbon_request_alignment": "in-phase",
       "carbon_phase_shift_fraction": 0.25,
-      "request_pattern_start": "low"
+      "request_pattern_start": "low",
+      "carbon_pattern": "sinusoidal"
     },
     {
       "id": "scen_1800_230_sine_IP_L",
@@ -95,10 +92,11 @@
           "multiplier": 5.0
         }
       ],
-      "max_error_threshold": 0.0,
+      "max_error_threshold": 4.0,
       "carbon_request_alignment": "in-phase",
       "carbon_phase_shift_fraction": 0.25,
-      "request_pattern_start": "low"
+      "request_pattern_start": "low",
+      "carbon_pattern": "sinusoidal"
     },
     {
       "id": "scen_2000_120_sine_IP_L",
@@ -120,10 +118,17 @@
           "multiplier": 5.0
         }
       ],
-      "max_error_threshold": 0.0,
+      "max_error_threshold": 4.0,
       "carbon_request_alignment": "in-phase",
       "carbon_phase_shift_fraction": 0.25,
-      "request_pattern_start": "low"
+      "request_pattern_start": "low",
+      "carbon_pattern": "sinusoidal"
     }
+  ],
+  "online_batch_sizes": [
+    200,
+    500,
+    1000,
+    5000
   ]
 }
