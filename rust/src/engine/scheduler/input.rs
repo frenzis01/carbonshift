@@ -104,11 +104,13 @@ pub(super) fn build_solve_input_from_snapshot(
     let baseline =
         augment_with_decayed_past(current_slot, baseline, &profile_id, assignment, snapshot);
 
-    // A hard cumulative limit is a guardrail, not a recovery trigger. Keep it
-    // active before the running average reaches the threshold so a batch
-    // cannot overshoot the limit while the solver believes it is inactive.
-    let cumulative_error_constraint_active =
+    let cumulative_error_hard_limit =
         assignment.global_error_constraint_enabled && assignment.global_error_constraint_hard;
+    // Shared gate for request-by-request solvers: on only once the running
+    // average is already over the threshold. 2F uses the always-on flag.
+    let cumulative_error_constraint_active = cumulative_error_hard_limit
+        && profile_stats.count > 0
+        && profile_stats.avg > assignment.max_error_threshold;
 
     Ok(SolveInput {
         current_slot,
@@ -122,6 +124,7 @@ pub(super) fn build_solve_input_from_snapshot(
             profile_id,
             flavours: assignment.flavours.to_vec(),
             cumulative_error_constraint_active,
+            cumulative_error_hard_limit,
             cumulative_err: ErrorTotals {
                 sum: profile_stats.error_sum,
                 count: profile_stats.count as f64,

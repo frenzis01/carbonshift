@@ -68,8 +68,6 @@
 //! - `runner.aco_n_ants` / `runner.aco_n_iterations`: simulation-only ACO defaults
 //!   (40 / 10 when omitted). Each run scales them down, keeping their ratio, when
 //!   the batch's estimated assignment space is smaller.
-//! - `runner.two_f_dominance_pruning`: enable online 2F distribution pruning
-//!   (default `false`). Offline 2F uses only the global cumulative error limit.
 //!
 //! **Key fields:**
 //! - `batch_sizes`: list of N values to benchmark.
@@ -149,8 +147,6 @@ struct BenchmarkConfig {
     /// Simulation-only ACO search defaults, capped per batch before registry creation.
     aco_n_ants: usize,
     aco_n_iterations: usize,
-    /// Optional online 2F distribution pruning. Offline 2F ignores this flag.
-    two_f_dominance_pruning: bool,
     /// Precomputed baseline carbon cost to reuse when `include_greedy_baseline` is false
     /// (e.g. a second nshift invocation for additional/offline strategies that shouldn't
     /// recompute the greedy baseline already produced by an earlier invocation of the same
@@ -270,10 +266,6 @@ fn load_benchmark_config(config_path: &Path) -> BenchmarkConfig {
             .expect("runner.aco_n_iterations exceeds usize")
         })
         .unwrap_or(DEFAULT_SIMULATION_ACO_N_ITERATIONS);
-    let two_f_dominance_pruning = runner
-        .get("two_f_dominance_pruning")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
     assert!(aco_n_ants > 0, "runner.aco_n_ants must be positive");
     assert!(
         aco_n_iterations > 0,
@@ -303,7 +295,6 @@ fn load_benchmark_config(config_path: &Path) -> BenchmarkConfig {
         max_batch_solver_parallelism,
         aco_n_ants,
         aco_n_iterations,
-        two_f_dominance_pruning,
         baseline_total_carbon_cost,
         flavours,
     }
@@ -462,7 +453,6 @@ fn main() {
     }
     base_cfg.swarm.aco_n_ants = bcfg.aco_n_ants;
     base_cfg.swarm.aco_n_iterations = bcfg.aco_n_iterations;
-    base_cfg.solver.two_f_dominance_pruning = bcfg.two_f_dominance_pruning;
     if let Some(flavours) = &bcfg.flavours {
         base_cfg.flavours = flavours.clone();
     }

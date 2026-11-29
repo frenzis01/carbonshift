@@ -276,14 +276,8 @@ fn build_solver_registry(cfg: &Config) -> SolverRegistry {
     // Engine names are registered by this fixed composition function, so a
     // registration error here indicates a programming error (for example,
     // accidentally registering the same built-in name twice).
-    register_all_solvers(
-        &mut registry,
-        dp_config,
-        &cfg.swarm,
-        ONLINE_HAZARD_SEED,
-        cfg.solver.two_f_dominance_pruning,
-    )
-    .expect("built-in solver registry registration should succeed");
+    register_all_solvers(&mut registry, dp_config, &cfg.swarm, ONLINE_HAZARD_SEED)
+        .expect("built-in solver registry registration should succeed");
 
     registry
 }

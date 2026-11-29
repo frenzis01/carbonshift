@@ -78,8 +78,6 @@ scenarios            : list        – each entry has:
     carbon_pattern      : str     – "sinusoidal" (default) or "flat", independent of
                                      input_pattern. Flat uses a constant midpoint CI baseline
                                      with deterministic bounded ±10% jitter.
-    two_f_dominance_pruning: bool – optional; enable exact Online 2F dominance pruning
-                                         (default false)
     carbon_request_alignment: str  – sinusoidal-only relationship to the carbon wave:
                                      "in-phase", "phase-opposition", "phase-shifted"
     carbon_phase_shift_fraction: float – shifted-wave offset in [0.0, 0.5]
@@ -222,7 +220,6 @@ def _write_rust_config(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
-    two_f_dominance_pruning: bool = False,
 ) -> Path:
     """Write a temporary nshift config.json; caller is responsible for deletion."""
     fd, tmp = tempfile.mkstemp(suffix=".json")
@@ -234,7 +231,6 @@ def _write_rust_config(
         "max_batch_solver_parallelism": max_batch_solver_parallelism,
         "aco_n_ants": aco_n_ants,
         "aco_n_iterations": aco_n_iterations,
-        "two_f_dominance_pruning": two_f_dominance_pruning,
     }
     if flavours:
         runner["flavours"] = flavours
@@ -698,7 +694,6 @@ def _run_online_phase(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
-    two_f_dominance_pruning: bool = False,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run `online_strategies` once, independent of the DP phase (`batch_sizes`
     is always `[]` for this invocation — see `online_batch_sizes` instead).
@@ -719,7 +714,6 @@ def _run_online_phase(
         flavours=flavours,
         aco_n_ants=aco_n_ants,
         aco_n_iterations=aco_n_iterations,
-        two_f_dominance_pruning=two_f_dominance_pruning,
     )
     _run_rust_binary(rust_binary, tmp_config)
 
@@ -764,7 +758,6 @@ def _run_offline_phase(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
-    two_f_dominance_pruning: bool = False,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run `additional_strategies` once per scenario, independently of DP batches."""
     all_rows: List[Dict[str, Any]] = []
@@ -782,7 +775,6 @@ def _run_offline_phase(
         flavours=flavours,
         aco_n_ants=aco_n_ants,
         aco_n_iterations=aco_n_iterations,
-        two_f_dominance_pruning=two_f_dominance_pruning,
     )
     _run_rust_binary(rust_binary, tmp_config)
 
@@ -1075,7 +1067,6 @@ def run_battery(config_path: Path) -> None:
     )
     aco_n_ants = int(cfg.get("aco_n_ants", DEFAULT_ACO_N_ANTS))
     aco_n_iterations = int(cfg.get("aco_n_iterations", DEFAULT_ACO_N_ITERATIONS))
-    two_f_dominance_pruning = bool(cfg.get("two_f_dominance_pruning", False))
     realtime_slots = bool(cfg.get("realtime_slots", DEFAULT_REALTIME_SLOTS))
     realtime_speed_scale = float(cfg.get("realtime_speed_scale", DEFAULT_REALTIME_SPEED_SCALE))
     trim_future_assignments = bool(cfg.get("trim_future_assignments", False))
@@ -1200,8 +1191,7 @@ def run_battery(config_path: Path) -> None:
                 flavours=flavours,
                 aco_n_ants=aco_n_ants,
                 aco_n_iterations=aco_n_iterations,
-                two_f_dominance_pruning=two_f_dominance_pruning,
-            )
+                    )
             all_rows.extend(rows)
             per_n_timing_rows.extend(n_timings)
 
@@ -1215,8 +1205,7 @@ def run_battery(config_path: Path) -> None:
                 flavours=flavours,
                 aco_n_ants=aco_n_ants,
                 aco_n_iterations=aco_n_iterations,
-                two_f_dominance_pruning=two_f_dominance_pruning,
-            )
+                    )
             all_rows.extend(rows)
             per_n_timing_rows.extend(n_timings)
 

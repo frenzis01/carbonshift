@@ -119,7 +119,6 @@ async fn main() {
     cfg.simulation.skip_empty_slots = false;
     cfg.simulation.slot_speed_scale = 1.0;
     cfg.simulation.manual_clock = manual_clock;
-    cfg.solver.two_f_dominance_pruning = env_or("TWO_F_DOMINANCE_PRUNING", "0") == "1";
     cfg.logging.verbose = false;
     cfg.logging.enable_progress_display = false;
     cfg.logging.enable_solver_logging = env_or("CARBONSHIFT_ENABLE_SOLVER_LOGGING", "0") == "1";

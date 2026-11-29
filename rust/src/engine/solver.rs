@@ -106,7 +106,16 @@ pub struct QoSProfileInput {
     pub profile_id: QosProfileId,
     /// Candidate flavours from the single QoS profile shared by this batch.
     pub flavours: Vec<Flavour>,
+    /// Cumulative-limit gate read by DP, bandit, ACO, hazard and
+    /// singleton-best. The live scheduler switches it on only once the
+    /// running average already exceeds the threshold (a recovery trigger).
     pub cumulative_error_constraint_active: bool,
+    /// The profile enforces a hard cumulative limit, from the first batch.
+    /// 2F reads this instead of the gate above: it assigns a whole batch at
+    /// once, so waiting for the average to cross the threshold would let one
+    /// batch overshoot it. Other solvers assign request by request and
+    /// overshoot negligibly, so their behaviour is deliberately unchanged.
+    pub cumulative_error_hard_limit: bool,
     pub cumulative_err: ErrorTotals,
     pub err_by_slot: HashMap<i32, ErrorTotals>,
     pub max_average_error: f64,
@@ -603,6 +612,7 @@ mod tests {
                     duration: 1.0,
                 }],
                 cumulative_error_constraint_active: false,
+                cumulative_error_hard_limit: false,
                 cumulative_err: ErrorTotals {
                     count: 0.0,
                     sum: 0.0,

@@ -1,124 +1,103 @@
 # 2F Solver
 
-2F separates the choice of **when** a request runs from the choice of **which
-flavour** it uses. It is implemented by `TwoFAlgorithm` in
-[`src/engine/solver_algorithms/two_f.rs`](./src/engine/solver_algorithms/two_f.rs)
-and registered as `2f` for online scheduling and `offline_2f` for offline
-whole-scenario runs.
+2F separates the choice of **when** a request runs from the choice of **which flavour** it uses.
+It is implemented by `TwoFAlgorithm` in [`src/engine/solver_algorithms/two_f.rs`](./src/engine/solver_algorithms/two_f.rs) and registered as `2f` for online scheduling and `offline_2f` for offline whole-scenario runs.
 
-Rust identifiers cannot start with a digit, so `2FAlgorithm` is not a legal
-Rust type name. `TwoFAlgorithm` is the equivalent legal identifier.
+Rust identifiers cannot start with a digit, so `2FAlgorithm` is not a legal Rust type name.
+`TwoFAlgorithm` is the equivalent legal identifier.
 
-## Shared algorithm stages
+## The three stages
+
+| Stage | Question | Online `2f` | Offline `offline_2f` |
+|---|---|---|---|
+| 1 | When does each request run? | EDF placement | EDF placement |
+| 2 | How many requests use each flavour (the **mix**)? | Cheapest mix that respects the quality rules, found by a boundary search | Not a separate step |
+| 3 | Which request gets which flavour? | Cheapest requests get the longest flavours | Greedy per-request colouring |
 
 ### 1. EDF placement
 
-Sort the batch by `(deadline_slot, arrival_slot, request_id)`. For each request
-in that order, inspect its legal assignment slots and choose the slot with the
-lowest next-request cost factor:
+Sort the batch by `(deadline_slot, arrival_slot, request_id)`.
+For each request in that order, inspect its legal assignment slots and choose the slot with the lowest next-request cost factor:
 
 `carbon_intensity[slot] × capacity_multiplier(next_global_position) × duration_scale`
 
-Flavour duration is omitted because flavours are assigned only in Stage 3.
-Capacity occupancy is updated after each placement, so crossing a global
-capacity tier changes the price considered for later requests. Equal slot
-costs choose the earlier slot. These placements stay fixed for the rest of the
-solve.
+This factor is the request's **price** (`unit_cost` in the code).
+Flavour duration is omitted because flavours are chosen later.
+Capacity occupancy is updated after each placement, so crossing a global capacity tier changes the price considered for later requests.
+Equal slot costs choose the earlier slot.
+These placements stay fixed for the rest of the solve.
 
-### 2. Online flavour distributions
+### 2. Online: choosing the flavour mix
 
-For `N` requests and `M` profile flavours, a distribution is a count vector
-`(n₀, ..., nₘ₋₁)` of non-negative integers summing to `N`. Online 2F supports
-any profile flavour count; a flavour may have count zero.
+A **mix** is a count vector `(n₀, …, nₘ₋₁)`: how many of the `N` requests use each of the profile's `M` flavours.
+Any number of flavours is supported, and a flavour may have count zero.
 
-The original design described the built-in flavour case as `(nA, nB, nF)`.
-The implementation generalizes that tuple to the profile's actual flavour
-count so custom profiles with one, two, or more flavours remain valid.
+A mix is **admissible** when its total predicted error keeps both averages at or below the threshold:
 
-Online 2F exhaustively enumerates every count vector and retains those that
-satisfy the active global and current-window constraints. A hard cumulative
-policy is active on every batch, including while the running average is below
-the threshold, so it prevents overshoot rather than only triggering recovery.
-The threshold is a ceiling, not a target: the current-window budget can be
-tighter than the global budget, so the final global average need not equal it.
+* the **window** average, centred on the current slot, using `SolveInput.qos.error_window.baseline_err` plus the whole batch.
+  This is deliberately a batch-aggregate rule, independent of the batch's Stage-1 slots.
+* the **cumulative** average, when the profile has a hard cumulative limit (see "Hard cumulative limit" below).
 
-To avoid repeating small enumerations, the runtime caches complete
-count-vector sets by `(batch size, flavour count)`, up to 2,000 distributions
-total. Cached sets are rechecked against the current QoS limits and ranked
-using current Stage-1 costs. If a set is larger than the cache capacity, it is
-still exhaustively enumerated for that batch but is not cached. Cache eviction
-removes whole sets, never truncating an enumeration and turning a cache hit
-into an approximate search.
+Stage 2 returns the **cheapest admissible mix**.
+The cost of a mix is exact for the Stage-1 prices, because Stage 3's hand-out is known in closed form (next section).
+So for the fixed slots the choice is optimal, not a heuristic.
 
-Online mode also checks the window centered on the current slot, using
-`SolveInput.qos.error_window.baseline_err` plus the distribution's error sum
-and request count. This is intentionally the requested batch-aggregate rule:
-all `N` flavours in a distribution contribute to that current-window check,
-independently of their fixed Stage-1 slots.
+It does not enumerate mixes.
+It exploits that, once the number of requests on all but the last two flavours is fixed, the best split of the last two is simply "as many on the faster one as the error budget admits".
+That is found by halving the range.
+The work grows linearly with the batch size for three flavours (about `N` tries of `log₂ N` steps), instead of quadratically.
+A batch of 5,000 requests takes about 0.25 ms.
 
-Online mode colors only after applying these aggregate constraints. Offline
-uses only the cumulative global error limit; it does not apply the sliding
-window policy.
+The full explanation, with a worked example and no maths prerequisites, is in [`TWO_F_FLAVOUR_MIX_SEARCH.md`](./TWO_F_FLAVOUR_MIX_SEARCH.md).
 
-### 3. Colouring and cost
+Two details worth knowing:
 
-Online coloring does not enumerate permutations. For a fixed distribution,
-each placed request has a fixed unit carbon coefficient (forecast intensity,
-capacity tier at that request's Stage-1 occupancy position, and duration
-scale). Aggregate Online QoS is independent of which request gets which
-flavour, so the rearrangement inequality gives the exact minimum: pair
-ascending unit costs with descending flavour durations.
+* Flavours that are never useful (another flavour has lower or equal error and shorter or equal duration) are dropped before the search.
+* The threshold is a ceiling, not a target.
+  The window rule can be tighter than the cumulative rule, so the final global average need not reach the threshold.
 
-Offline coloring is a small greedy pass. It processes requests by descending
-`unit_cost` and tries flavours from shortest to longest duration, accepting a
-flavour only when the minimum-error flavour for every remaining request keeps
-the cumulative global average under the threshold. This preserves a feasible
-completion, avoids request permutations, and scales to large batches. The
-greedy order is not guaranteed to find the globally cheapest coloring. When
-the all-minimum-error coloring cannot meet the global limit, the existing
-marked fallback is used without relaxing the threshold. Sliding-window
-history is intentionally ignored by Offline 2F.
+### 3. Handing the flavours out
 
-If Online has no admissible distribution, or Offline's all-minimum-error
-coloring cannot satisfy the global constraint, 2F preserves the Stage-1 placements,
-assigns the profile's minimum-error flavour to every request, and marks each
-placement as an infeasibility fallback. Late requests remain marked late.
+For a fixed mix the best hand-out needs no search.
+By the rearrangement inequality, pair ascending prices with descending durations: the cheapest requests get the longest (most accurate) flavours.
+Aggregate QoS does not depend on which request gets which flavour, so this cannot affect feasibility.
+
+Offline coloring is a small greedy pass instead.
+It processes requests by descending price and tries flavours from shortest to longest duration, accepting a flavour only when the minimum-error flavour for every remaining request keeps the cumulative global average under the threshold.
+This preserves a feasible completion, avoids permutations, and scales to large batches.
+It is not guaranteed to find the globally cheapest colouring.
+Sliding-window history is intentionally ignored by Offline 2F.
+
+### Infeasibility fallback
+
+If no mix is admissible (Online), or the all-minimum-error colouring already breaks the cumulative limit (Offline), 2F preserves the Stage-1 placements, assigns the profile's minimum-error flavour to every request, and marks each placement as an infeasibility fallback.
+Late requests remain marked late.
 This best-effort recovery does not relax the QoS threshold.
 
-## Online and offline execution
+## Hard cumulative limit
 
-These are separate registered modes because their QoS checks differ:
+The solver input carries two cumulative flags:
 
-| Mode | Registry name | Stage 2 | Stage 3 |
-|---|---|---|---|
-| Online | `2f` | Exhaustively enumerate distributions satisfying active global and current-window constraints | Exact rearrangement matching per distribution |
-| Offline | `offline_2f` | Use only the active global cumulative error limit | Greedy per-request coloring with a minimum-error completion reserve |
+* `cumulative_error_hard_limit` is true whenever the profile enables a hard cumulative limit.
+  2F reads this one.
+* `cumulative_error_constraint_active` is the older gate, which the live scheduler switches on only once the running average already exceeds the threshold.
+  DP, bandit, ACO, hazard and singleton-best keep reading it, so their behaviour is unchanged.
 
-For nshift, `additional_strategies` accepts `offline_2f` (or `2f`, which is
-normalized to the offline mode). `online_strategies` uses `2f`.
+2F needs the always-on flag because it assigns a whole batch at once.
+Waiting for the average to cross the threshold would let a single large batch overshoot it, and the next batch would then be forced into the all-minimum-error fallback.
+Request-by-request solvers overshoot only negligibly, so they are left as they were.
 
-## Dominance pruning
+## Limits of the approach
 
-`SolverConfig::two_f_dominance_pruning` defaults to `false`. It applies only
-to Online 2F and can be enabled for the live service with
-`TWO_F_DOMINANCE_PRUNING=1`, or in the nshift runner configuration with
-`runner.two_f_dominance_pruning: true`. The Python `run_battery.py` config
-accepts the top-level `two_f_dominance_pruning` boolean and forwards it to
-nshift. Dominance pruning applies only to Online 2F; Offline's greedy coloring
-does not enumerate distributions to prune.
+* Stage 2 and 3 are optimal only for the slots chosen in Stage 1.
+  Stage 1 places requests one at a time and never revisits a choice, so the whole schedule is not globally optimal.
+* Errors are predictions.
+  The real error is known only after the executor reports back.
+* With many flavours the Stage-2 work grows like `N^(M−2)`.
+  Three flavours is the fast case.
 
-- **Online:** after Stage 2 has filtered inadmissible distributions, compare
-  their exact minimum coloring costs. A strictly more
-  expensive distribution is removed; equal-cost ties retain the
-  lexicographically earliest count vector. This is safe because Stage 2 has
-  already applied all aggregate feasibility constraints.
+## Online and offline in nshift
 
-## Configuration and integration
-
-The live service defaults to no dominance pruning. To opt in through Compose,
-set `TWO_F_DOMINANCE_PRUNING=1` when starting the service.
-
-For nshift, add `2f` to `runner.online_strategies` for online runs or
-`offline_2f` to `runner.additional_strategies` for whole-scenario runs. The
-online runner's batch-size sweep applies to `2f`.
-`runner.two_f_dominance_pruning` affects only online `2f`.
+For nshift, `additional_strategies` accepts `offline_2f` (or `2f`, which is normalized to the offline mode).
+`online_strategies` uses `2f`, and the online runner's batch-size sweep applies to it.
+2F has no tunable settings.

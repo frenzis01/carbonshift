@@ -1,16 +1,20 @@
 //! Three-stage flavour allocation after an EDF carbon-aware slot placement.
 //!
-//! 2F separates slot selection from flavour selection: the first pass commits
-//! each request to its cheapest legal slot using only carbon intensity and
-//! the next capacity-tier position. Online 2F then searches aggregate flavour
-//! distributions and uses exact cost matching; offline 2F greedily colors
-//! high-cost requests while reserving enough minimum-error capacity for the
-//! global error limit.
+//! * **Stage 1** fixes every request's slot (cheapest legal slot given carbon
+//!   intensity and the next capacity-tier position).
+//! * **Stage 2** (online) chooses the flavour *mix*: how many requests use
+//!   each flavour. It returns the cheapest mix whose total predicted error
+//!   keeps the QoS averages within the threshold. Offline 2F instead uses a
+//!   greedy pass that only honours the cumulative limit.
+//! * **Stage 3** hands the flavours of the chosen mix out to the individual
+//!   requests, cheapest slots first getting the longest flavours.
+//!
+//! Stage 2 never enumerates mixes: it scans the error-budget boundary, see
+//! `TWO_F_FLAVOUR_MIX_SEARCH.md`.
 
 use std::cmp::Ordering;
 #[cfg(test)]
 use std::collections::HashMap;
-use std::collections::VecDeque;
 
 use crate::engine::solver::{
     CommitReport, ProposedPlacement, SolveInput, SolverAlgorithm, SolverError, SolverProposal,
@@ -20,39 +24,32 @@ use crate::engine::types::{Flavour, get_capacity_multiplier};
 
 use super::shared::{get_fallback_flav, request_slot_bounds, validate_solve_input};
 
-const ONLINE_DISTRIBUTION_CACHE_CAPACITY: usize = 2_000;
-
 #[cfg(test)]
 use super::shared::get_slot_cost;
 
 /// Selects the distinct flavour-allocation contract used after slots are fixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TwoFMode {
-    /// The live scheduler checks one batch-aggregate window and can use exact
-    /// distribution dominance plus rearrangement matching.
+    /// The live scheduler checks one batch-aggregate window and searches for
+    /// the cheapest flavour mix.
     Online,
     /// Nshift applies the global error limit without per-slot window checks.
     Offline,
 }
 
 /// Implements the three-stage 2F strategy with separate online/offline
-/// colouring backends and optional online dominance pruning.
+/// flavour-allocation backends.
 ///
 /// The legal Rust type name is `TwoFAlgorithm`: Rust identifiers cannot start
 /// with a digit. The solver is registered as `2f` online and `offline_2f`
 /// when used by nshift's whole-scenario runner.
 pub struct TwoFAlgorithm {
     mode: TwoFMode,
-    dominance_pruning: bool,
 }
 
 impl TwoFAlgorithm {
-    /// Create a 2F runtime. Online dominance pruning does not affect Offline mode.
-    pub fn new(mode: TwoFMode, dominance_pruning: bool) -> Self {
-        Self {
-            mode,
-            dominance_pruning,
-        }
+    pub fn new(mode: TwoFMode) -> Self {
+        Self { mode }
     }
 
     /// Stage 1: fix every request's slot in EDF order, pricing the next
@@ -132,160 +129,23 @@ impl TwoFAlgorithm {
         Ok(placed)
     }
 
-    /// Online Stage 2: enumerate aggregate colour distributions that satisfy
-    /// the global and current-window budgets. A cache hit reuses the complete
-    /// weak-composition set for this size and flavour count, then reapplies
-    /// the current QoS limits. Oversized sets are never cached.
-    fn enumerate_online_distributions(
-        &self,
-        snapshot: &TwoFState,
-        input: &SolveInput,
-        placed: &[PlacedRequest],
-    ) -> Result<
-        (
-            Vec<FlavourDistribution>,
-            Option<(usize, usize, Vec<FlavourDistribution>)>,
-        ),
-        SolverError,
-    > {
-        let flavours = &input.qos.flavours;
-        let request_count = placed.len();
-        if flavours.is_empty() {
-            return Err(SolverError::EmptyFlavours);
-        }
-
-        if let Some(all_distributions) = snapshot.distributions_for(request_count, flavours.len()) {
-            let feasible = all_distributions
-                .iter()
-                .filter(|distribution| {
-                    let error_sum = distribution
-                        .counts
-                        .iter()
-                        .zip(flavours)
-                        .map(|(count, flavour)| *count as f64 * flavour.error)
-                        .sum::<f64>();
-                    self.distribution_satisfies_global_error(input, request_count, error_sum)
-                        && self.distribution_satisfies_current_window(
-                            input,
-                            request_count,
-                            error_sum,
-                        )
-                })
-                .cloned()
-                .collect();
-            return Ok((feasible, None));
-        }
-
-        let mut distributions = Vec::new();
-        let mut complete_set = Vec::new();
-        let mut cache_complete_set = true;
-        enumerate_count_vectors(
-            flavours.len(),
-            request_count,
-            &mut Vec::with_capacity(flavours.len()),
-            &mut |counts| {
-                if cache_complete_set {
-                    complete_set.push(FlavourDistribution {
-                        counts: counts.to_vec(),
-                    });
-                    if complete_set.len() > ONLINE_DISTRIBUTION_CACHE_CAPACITY {
-                        complete_set.clear();
-                        cache_complete_set = false;
-                    }
-                }
-                let error_sum = counts
-                    .iter()
-                    .zip(flavours)
-                    .map(|(count, flavour)| *count as f64 * flavour.error)
-                    .sum::<f64>();
-                if self.distribution_satisfies_global_error(input, request_count, error_sum)
-                    && self.distribution_satisfies_current_window(input, request_count, error_sum)
-                {
-                    distributions.push(FlavourDistribution {
-                        counts: counts.to_vec(),
-                    });
-                }
-            },
-        );
-
-        // An empty result represents QoS infeasibility, not a broken solver.
-        // `solve` converts it to explicitly marked best-effort placements.
-        let cached_enumeration =
-            cache_complete_set.then_some((request_count, flavours.len(), complete_set));
-        Ok((distributions, cached_enumeration))
-    }
-
-    fn distribution_satisfies_global_error(
-        &self,
-        input: &SolveInput,
-        request_count: usize,
-        added_error: f64,
-    ) -> bool {
-        if !input.qos.cumulative_error_constraint_active {
-            return true;
-        }
-        let totals = &input.qos.cumulative_err;
-        let count = totals.count + request_count as f64;
-        count > 0.0 && (totals.sum + added_error) / count <= input.qos.max_average_error
-    }
-
-    fn distribution_satisfies_current_window(
-        &self,
-        input: &SolveInput,
-        request_count: usize,
-        added_error: f64,
-    ) -> bool {
-        // The online policy is deliberately aggregate and current-slot
-        // centered: compare the existing profile snapshot for that window
-        // plus the whole batch distribution. Slot-to-flavour placement is
-        // independent in 2F and the contract supplies no per-request
-        // reassignment of distribution counts to this window.
-        let baseline = &input.qos.error_window.baseline_err;
-        let count = baseline.count + request_count as f64;
-        count > 0.0 && (baseline.sum + added_error) / count <= input.qos.max_average_error
-    }
-
-    /// Online Stage 3: use rearrangement matching to find the cheapest
-    /// request-to-flavour mapping for each aggregate distribution.
-    fn colour_online_distributions(
+    /// Online Stages 2 and 3: pick the cheapest admissible flavour mix, then
+    /// hand its flavours out to the requests.
+    fn solve_online(
         &self,
         input: &SolveInput,
         placed: &[PlacedRequest],
-        distributions: &[FlavourDistribution],
-    ) -> Result<Option<Vec<ProposedPlacement>>, SolverError> {
-        let flavours = &input.qos.flavours;
-        let costs = DistributionCostProfile::new(placed, flavours)?;
-        let mut scored = Vec::with_capacity(distributions.len());
-        for (index, distribution) in distributions.iter().enumerate() {
-            let cost = costs.cost_for_distribution(distribution, flavours)?;
-            scored.push((cost, index));
-        }
-        scored.sort_by(|(left_cost, left_index), (right_cost, right_index)| {
-            left_cost.total_cmp(right_cost).then_with(|| {
-                distributions[*left_index]
-                    .counts
-                    .cmp(&distributions[*right_index].counts)
-            })
-        });
-        if scored.is_empty() {
-            return Ok(None);
-        }
-        let selected_distribution = &distributions[scored[0].1];
-        let (flavour_indices, _) = minimum_cost_colouring(selected_distribution, placed, flavours)?;
-
-        Ok(Some(
-            placed
-                .iter()
-                .zip(flavour_indices)
-                .map(|(request, flavour_index)| {
-                    let flavour_name = flavours[flavour_index].name.clone();
-                    if request.late {
-                        ProposedPlacement::late(request.request_id, request.slot, flavour_name)
-                    } else {
-                        ProposedPlacement::new(request.request_id, request.slot, flavour_name)
-                    }
-                })
-                .collect(),
+    ) -> Result<Vec<ProposedPlacement>, SolverError> {
+        let Some(mix) = cheapest_admissible_mix(input, placed)? else {
+            // No mix satisfies QoS. This is infeasibility, not a solver bug:
+            // answer with explicitly marked best-effort placements.
+            return self.infeasibility_fallback_placements(input, placed);
+        };
+        let (flavour_indices, _) = minimum_cost_colouring(&mix, placed, &input.qos.flavours)?;
+        Ok(proposed_placements(
+            placed,
+            &input.qos.flavours,
+            flavour_indices,
         ))
     }
 
@@ -318,42 +178,6 @@ impl TwoFAlgorithm {
             .collect())
     }
 
-    fn solve_online(
-        &self,
-        snapshot: &TwoFState,
-        input: &SolveInput,
-        placed: &[PlacedRequest],
-    ) -> Result<
-        (
-            Vec<ProposedPlacement>,
-            Option<(usize, usize, Vec<FlavourDistribution>)>,
-        ),
-        SolverError,
-    > {
-        let (mut distributions, enumerated_distributions) =
-            self.enumerate_online_distributions(snapshot, input, placed)?;
-        if distributions.is_empty() {
-            return Ok((
-                self.infeasibility_fallback_placements(input, placed)?,
-                enumerated_distributions,
-            ));
-        }
-
-        // Online dominance is exact for aggregate feasibility: each
-        // distribution's minimum carbon cost is obtained by rearrangement.
-        if self.dominance_pruning {
-            distributions =
-                prune_online_dominated_distributions(distributions, placed, &input.qos.flavours)?;
-        }
-        match self.colour_online_distributions(input, placed, &distributions)? {
-            Some(placements) => Ok((placements, enumerated_distributions)),
-            None => Ok((
-                self.infeasibility_fallback_placements(input, placed)?,
-                enumerated_distributions,
-            )),
-        }
-    }
-
     fn solve_offline(
         &self,
         input: &SolveInput,
@@ -367,50 +191,52 @@ impl TwoFAlgorithm {
 }
 
 impl SolverAlgorithm for TwoFAlgorithm {
-    type State = TwoFState;
-    type Delta = TwoFDelta;
+    // 2F learns nothing between batches, so it carries no state.
+    type State = ();
+    type Delta = ();
 
-    fn initial_state(&self, _scope: &SolverScope) -> Self::State {
-        TwoFState::default()
-    }
+    fn initial_state(&self, _scope: &SolverScope) {}
 
     fn solve(
         &self,
-        snapshot: &Self::State,
+        _snapshot: &(),
         scope: &SolverScope,
         input: &SolveInput,
-    ) -> Result<(SolverProposal, Self::Delta), SolverError> {
+    ) -> Result<(SolverProposal, ()), SolverError> {
         if input.requests.is_empty() {
-            return Ok((
-                SolverProposal::default(),
-                TwoFDelta {
-                    enumerated_distributions: None,
-                },
-            ));
+            return Ok((SolverProposal::default(), ()));
         }
         validate_solve_input(input, scope)?;
 
         let placed = self.place_requests(scope, input)?;
-        let (placements, enumerated_distributions) = match self.mode {
-            TwoFMode::Online => self.solve_online(snapshot, input, &placed)?,
-            TwoFMode::Offline => (self.solve_offline(input, &placed)?, None),
+        let placements = match self.mode {
+            TwoFMode::Online => self.solve_online(input, &placed)?,
+            TwoFMode::Offline => self.solve_offline(input, &placed)?,
         };
-        Ok((
-            SolverProposal { placements },
-            TwoFDelta {
-                enumerated_distributions,
-            },
-        ))
+        Ok((SolverProposal { placements }, ()))
     }
 
-    fn merge(&self, state: &mut Self::State, delta: Self::Delta, committed: &CommitReport) {
-        // Keep only complete enumerations from proposals that actually committed.
-        if !committed.assignments.is_empty()
-            && let Some((batch_size, flavour_count, distributions)) = delta.enumerated_distributions
-        {
-            state.remember_enumeration(batch_size, flavour_count, distributions);
-        };
-    }
+    fn merge(&self, _state: &mut (), _delta: (), _committed: &CommitReport) {}
+}
+
+/// Turn one flavour index per placed request into solver placements.
+fn proposed_placements(
+    placed: &[PlacedRequest],
+    flavours: &[Flavour],
+    flavour_indices: Vec<usize>,
+) -> Vec<ProposedPlacement> {
+    placed
+        .iter()
+        .zip(flavour_indices)
+        .map(|(request, flavour_index)| {
+            let flavour_name = flavours[flavour_index].name.clone();
+            if request.late {
+                ProposedPlacement::late(request.request_id, request.slot, flavour_name)
+            } else {
+                ProposedPlacement::new(request.request_id, request.slot, flavour_name)
+            }
+        })
+        .collect()
 }
 
 /// A request whose carbon-aware slot is already fixed by Stage 1.
@@ -424,160 +250,261 @@ struct PlacedRequest {
     unit_cost: f64,
 }
 
-/// One online weak composition of the batch size over the profile's flavours.
+/// A flavour mix: `counts[i]` requests use `flavours[i]` (profile order).
 #[derive(Debug, Clone)]
 struct FlavourDistribution {
     counts: Vec<usize>,
 }
 
-/// Cache complete count-vector sets for small `(batch size, flavour count)`
-/// pairs. Every cached set is exhaustive; larger sets are recomputed instead.
-#[derive(Debug, Clone, Default)]
-pub struct TwoFState {
-    cached_distributions: VecDeque<(usize, usize, Vec<FlavourDistribution>)>,
-    cached_distribution_count: usize,
-}
-
-impl TwoFState {
-    fn remember_enumeration(
-        &mut self,
-        batch_size: usize,
-        flavour_count: usize,
-        distributions: Vec<FlavourDistribution>,
-    ) {
-        let count = distributions.len();
-        if count > ONLINE_DISTRIBUTION_CACHE_CAPACITY {
-            return;
-        }
-        self.remove_cached_size(batch_size, flavour_count);
-        while self.cached_distribution_count + count > ONLINE_DISTRIBUTION_CACHE_CAPACITY {
-            let Some((_, _, evicted)) = self.cached_distributions.pop_front() else {
-                break;
-            };
-            self.cached_distribution_count -= evicted.len();
-        }
-        self.cached_distribution_count += count;
-        self.cached_distributions
-            .push_back((batch_size, flavour_count, distributions));
-    }
-
-    fn remove_cached_size(&mut self, batch_size: usize, flavour_count: usize) {
-        if let Some(index) = self
-            .cached_distributions
-            .iter()
-            .position(|(size, flavours, _)| *size == batch_size && *flavours == flavour_count)
-        {
-            if let Some((_, _, removed)) = self.cached_distributions.remove(index) {
-                self.cached_distribution_count -= removed.len();
-            }
+/// Would a batch whose requests add `added_error` in total (the sum of their
+/// predicted errors) keep the QoS averages within the threshold?
+///
+/// Two averages are checked. The cumulative one applies only when the
+/// profile's hard cumulative limit is on. The window one is deliberately
+/// aggregate and centred on the current slot: it compares the profile's
+/// existing window snapshot plus the whole batch, independent of the batch's
+/// Stage-1 slots.
+///
+/// Both averages grow with `added_error`, so the answer flips from `true` to
+/// `false` at most once as the batch error grows. The search relies on that.
+fn batch_error_is_admissible(input: &SolveInput, request_count: usize, added_error: f64) -> bool {
+    let qos = &input.qos;
+    if qos.cumulative_error_hard_limit {
+        let count = qos.cumulative_err.count + request_count as f64;
+        let within =
+            count > 0.0 && (qos.cumulative_err.sum + added_error) / count <= qos.max_average_error;
+        if !within {
+            return false;
         }
     }
-
-    fn distributions_for(
-        &self,
-        batch_size: usize,
-        flavour_count: usize,
-    ) -> Option<&[FlavourDistribution]> {
-        self.cached_distributions
-            .iter()
-            .find(|(size, flavours, _)| *size == batch_size && *flavours == flavour_count)
-            .map(|(_, _, distributions)| distributions.as_slice())
-    }
+    let baseline = &qos.error_window.baseline_err;
+    let count = baseline.count + request_count as f64;
+    count > 0.0 && (baseline.sum + added_error) / count <= qos.max_average_error
 }
 
-/// Deferred cache update applied only when its proposal commits.
-pub struct TwoFDelta {
-    enumerated_distributions: Option<(usize, usize, Vec<FlavourDistribution>)>,
+/// The flavours that can ever be worth choosing, most accurate first.
+///
+/// A flavour with at least the error *and* at least the duration of another
+/// one is never useful: swapping its requests to the other flavour lowers (or
+/// keeps) both error and cost. Dropping those leaves a list where error
+/// strictly rises and duration strictly falls, which the search needs.
+struct FlavourFrontier {
+    /// Index of each kept flavour in the profile's flavour list.
+    original_index: Vec<usize>,
+    error: Vec<f64>,
+    duration: Vec<f64>,
 }
 
-/// Prefix costs let each complete distribution be scored in O(flavour count)
-/// rather than repeatedly sorting and matching every request.
-struct DistributionCostProfile {
-    ascending_cost_prefix: Vec<f64>,
-    descending_duration_order: Vec<usize>,
-}
-
-impl DistributionCostProfile {
-    fn new(placed: &[PlacedRequest], flavours: &[Flavour]) -> Result<Self, SolverError> {
-        let mut costs = Vec::with_capacity(placed.len());
-        for request in placed {
-            if !request.unit_cost.is_finite() || request.unit_cost < 0.0 {
-                return Err(SolverError::Algorithm(format!(
-                    "2F slot cost for request {} must be finite and non-negative",
-                    request.request_id
-                )));
-            }
-            costs.push(request.unit_cost);
-        }
-        costs.sort_by(f64::total_cmp);
-
-        let mut ascending_cost_prefix = Vec::with_capacity(costs.len() + 1);
-        ascending_cost_prefix.push(0.0);
-        for cost in costs {
-            let next = ascending_cost_prefix.last().copied().unwrap_or_default() + cost;
-            if !next.is_finite() {
-                return Err(SolverError::Algorithm(
-                    "2F total slot cost overflowed".to_owned(),
-                ));
-            }
-            ascending_cost_prefix.push(next);
-        }
-
-        let mut descending_duration_order: Vec<usize> = (0..flavours.len()).collect();
-        descending_duration_order.sort_by(|left, right| {
-            flavours[*right]
-                .duration
-                .total_cmp(&flavours[*left].duration)
+impl FlavourFrontier {
+    fn new(flavours: &[Flavour]) -> Self {
+        let mut order: Vec<usize> = (0..flavours.len()).collect();
+        order.sort_by(|left, right| {
+            flavours[*left]
+                .error
+                .total_cmp(&flavours[*right].error)
+                .then_with(|| {
+                    flavours[*left]
+                        .duration
+                        .total_cmp(&flavours[*right].duration)
+                })
                 .then_with(|| left.cmp(right))
         });
-        Ok(Self {
-            ascending_cost_prefix,
-            descending_duration_order,
-        })
+        let mut frontier = Self {
+            original_index: Vec::new(),
+            error: Vec::new(),
+            duration: Vec::new(),
+        };
+        for index in order {
+            let flavour = &flavours[index];
+            // Sorted by error, so a flavour is useful only if it is strictly
+            // faster than every more accurate flavour kept so far.
+            if frontier
+                .duration
+                .last()
+                .is_none_or(|last| flavour.duration < *last)
+            {
+                frontier.original_index.push(index);
+                frontier.error.push(flavour.error);
+                frontier.duration.push(flavour.duration);
+            }
+        }
+        frontier
     }
 
-    fn cost_for_distribution(
-        &self,
-        distribution: &FlavourDistribution,
-        flavours: &[Flavour],
-    ) -> Result<f64, SolverError> {
-        if distribution.counts.len() != flavours.len() {
-            return Err(SolverError::Algorithm(
-                "2F distribution has the wrong number of flavour counts".to_owned(),
-            ));
-        }
-
-        let mut request_offset = 0usize;
-        let mut total_cost = 0.0;
-        for flavour_index in &self.descending_duration_order {
-            let count = distribution.counts[*flavour_index];
-            let end = request_offset.checked_add(count).ok_or_else(|| {
-                SolverError::Algorithm("2F distribution size overflowed".to_owned())
-            })?;
-            let Some(cost_sum) = self.ascending_cost_prefix.get(end) else {
-                return Err(SolverError::Algorithm(
-                    "2F distribution cost profile does not cover its request count".to_owned(),
-                ));
-            };
-            let start_cost = self.ascending_cost_prefix[request_offset];
-            total_cost += (cost_sum - start_cost) * flavours[*flavour_index].duration;
-            request_offset = end;
-        }
-
-        if request_offset + 1 != self.ascending_cost_prefix.len()
-            || !total_cost.is_finite()
-            || total_cost < 0.0
-        {
-            return Err(SolverError::Algorithm(
-                "2F distribution cost is invalid".to_owned(),
-            ));
-        }
-        Ok(total_cost)
+    fn len(&self) -> usize {
+        self.error.len()
     }
 }
 
-/// Enumerate every count vector of length `flavour_count` whose entries are
-/// non-negative and sum to `request_count`.
+/// Request prices (Stage-1 unit costs) in ascending order with running sums,
+/// so the exact cost of any flavour mix is a handful of subtractions.
+struct PriceProfile {
+    /// `ascending_prefix[k]` is the sum of the `k` cheapest unit costs.
+    ascending_prefix: Vec<f64>,
+}
+
+impl PriceProfile {
+    fn new(placed: &[PlacedRequest]) -> Self {
+        // Stage 1 guarantees finite, non-negative unit costs.
+        let mut prices: Vec<f64> = placed.iter().map(|request| request.unit_cost).collect();
+        prices.sort_by(f64::total_cmp);
+        let mut ascending_prefix = Vec::with_capacity(prices.len() + 1);
+        ascending_prefix.push(0.0);
+        for price in prices {
+            let previous = ascending_prefix.last().copied().unwrap_or_default();
+            ascending_prefix.push(previous + price);
+        }
+        Self { ascending_prefix }
+    }
+
+    /// Exact carbon cost of a mix given as counts in frontier order (longest
+    /// duration first, which is also most accurate first).
+    ///
+    /// Stage 3 gives the cheapest requests to the longest flavour, the next
+    /// cheapest to the next flavour, and so on, so each flavour pays for one
+    /// consecutive block of the sorted prices. `counts` must sum to the number
+    /// of priced requests.
+    fn cost(&self, counts: &[usize], durations: &[f64]) -> f64 {
+        let mut start = 0;
+        let mut total = 0.0;
+        for (count, duration) in counts.iter().zip(durations) {
+            let end = start + count;
+            total += (self.ascending_prefix[end] - self.ascending_prefix[start]) * duration;
+            start = end;
+        }
+        total
+    }
+}
+
+/// Searches for the cheapest admissible flavour mix. See
+/// `TWO_F_FLAVOUR_MIX_SEARCH.md` for the reasoning in plain language.
+struct MixSearch<'a> {
+    input: &'a SolveInput,
+    frontier: &'a FlavourFrontier,
+    prices: &'a PriceProfile,
+    request_count: usize,
+    /// Counts being built, in frontier order.
+    counts: Vec<usize>,
+    /// Cheapest admissible mix found so far, with its cost.
+    best: Option<(f64, Vec<usize>)>,
+}
+
+impl MixSearch<'_> {
+    /// Try every split of the `remaining` requests over the first
+    /// `frontier.len() - 2` flavours; the last two flavours are decided
+    /// directly. `error_so_far` is the error of the counts already fixed.
+    fn visit(&mut self, depth: usize, remaining: usize, error_so_far: f64) {
+        let frontier = self.frontier;
+        if depth + 2 == frontier.len() {
+            self.finish_with_last_two(depth, remaining, error_so_far);
+            return;
+        }
+        for count in 0..=remaining {
+            self.counts[depth] = count;
+            self.visit(
+                depth + 1,
+                remaining - count,
+                error_so_far + frontier.error[depth] * count as f64,
+            );
+        }
+    }
+
+    /// Split `remaining` requests between the two flavours left, `slow` (more
+    /// accurate, longer) and `fast`. Turning a `slow` request into a `fast`
+    /// one never raises the cost, so the best split gives `fast` as many
+    /// requests as the error budget admits. Admissibility only flips once as
+    /// `fast` grows, so a binary search finds that largest count.
+    fn finish_with_last_two(&mut self, slow: usize, remaining: usize, error_so_far: f64) {
+        let fast = slow + 1;
+        let (slow_error, fast_error) = (self.frontier.error[slow], self.frontier.error[fast]);
+        let admits = |fast_count: usize| {
+            let added = error_so_far
+                + slow_error * (remaining - fast_count) as f64
+                + fast_error * fast_count as f64;
+            batch_error_is_admissible(self.input, self.request_count, added)
+        };
+        // Even the most accurate split fails: this prefix cannot be admitted.
+        if !admits(0) {
+            return;
+        }
+        // Invariant: `admits(low)` holds.
+        let (mut low, mut high) = (0, remaining);
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if admits(middle) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        self.counts[slow] = remaining - low;
+        self.counts[fast] = low;
+        let cost = self.prices.cost(&self.counts, &self.frontier.duration);
+        // Strict `<` keeps the first of equal-cost mixes, so ties resolve
+        // deterministically to the mix with the fewest most-accurate requests.
+        if self
+            .best
+            .as_ref()
+            .is_none_or(|(best_cost, _)| cost < *best_cost)
+        {
+            self.best = Some((cost, self.counts.clone()));
+        }
+    }
+}
+
+/// Stage 2: the cheapest flavour mix whose total predicted error keeps the QoS
+/// averages within the threshold, or `None` when no mix does.
+///
+/// The cost is exact for the Stage-1 prices: it is what Stage 3 will pay when
+/// it hands the mix out. The result is therefore optimal for the fixed slots.
+fn cheapest_admissible_mix(
+    input: &SolveInput,
+    placed: &[PlacedRequest],
+) -> Result<Option<FlavourDistribution>, SolverError> {
+    let flavours = &input.qos.flavours;
+    if flavours.is_empty() {
+        return Err(SolverError::EmptyFlavours);
+    }
+    let request_count = placed.len();
+    let frontier = FlavourFrontier::new(flavours);
+
+    let best_counts = if frontier.len() == 1 {
+        // One useful flavour: everything uses it, if that is admissible.
+        batch_error_is_admissible(
+            input,
+            request_count,
+            frontier.error[0] * request_count as f64,
+        )
+        .then(|| vec![request_count])
+    } else {
+        let prices = PriceProfile::new(placed);
+        let mut search = MixSearch {
+            input,
+            frontier: &frontier,
+            prices: &prices,
+            request_count,
+            counts: vec![0; frontier.len()],
+            best: None,
+        };
+        search.visit(0, request_count, 0.0);
+        search.best.map(|(_, counts)| counts)
+    };
+
+    // Map frontier order back to the profile's flavour order; flavours that
+    // were never useful get no requests.
+    Ok(best_counts.map(|counts| {
+        let mut original = vec![0; flavours.len()];
+        for (count, index) in counts.iter().zip(&frontier.original_index) {
+            original[*index] = *count;
+        }
+        FlavourDistribution { counts: original }
+    }))
+}
+
+/// Test-only reference: every way to split `request_count` requests over
+/// `flavour_count` flavours. Used to check the boundary search against brute
+/// force; production code never enumerates mixes.
+#[cfg(test)]
 fn enumerate_count_vectors(
     flavour_count: usize,
     request_count: usize,
@@ -726,7 +653,7 @@ fn offline_greedy_colouring(
 
     let cumulative = &input.qos.cumulative_err;
     let cumulative_count = cumulative.count + placed.len() as f64;
-    let check_cumulative = input.qos.cumulative_error_constraint_active && cumulative_count > 0.0;
+    let check_cumulative = input.qos.cumulative_error_hard_limit && cumulative_count > 0.0;
     if check_cumulative {
         if (cumulative.sum + minimum_error * placed.len() as f64) / cumulative_count
             > input.qos.max_average_error
@@ -787,30 +714,17 @@ fn offline_greedy_colouring(
         ));
     }
 
-    Ok(Some(
-        placed
-            .iter()
-            .zip(flavour_indices)
-            .map(|(request, flavour_index)| {
-                let flavour_name = flavours[flavour_index].name.clone();
-                if request.late {
-                    ProposedPlacement::late(request.request_id, request.slot, flavour_name)
-                } else {
-                    ProposedPlacement::new(request.request_id, request.slot, flavour_name)
-                }
-            })
-            .collect(),
-    ))
+    Ok(Some(proposed_placements(placed, flavours, flavour_indices)))
 }
 
-/// Find the exact least-cost coloring for one online distribution.
+/// Stage 3: hand the chosen flavour mix out to the individual requests.
 ///
 /// Stage 1 fixes both each request's slot and its capacity-tier position, so
-/// its cost is `unit_cost * flavour.duration`. Stage 2 has already checked
-/// aggregate online QoS for this distribution; assigning those flavours to
-/// requests cannot change feasibility. By the rearrangement inequality, the
-/// minimum is therefore obtained by pairing ascending unit costs with
-/// descending durations, without enumerating the multiset permutations.
+/// a request's cost is `unit_cost * flavour.duration`. Stage 2 has already
+/// checked QoS for the mix; which request gets which flavour cannot change
+/// feasibility. By the rearrangement inequality the cheapest hand-out pairs
+/// ascending unit costs with descending durations: the cheapest slots get the
+/// longest (most accurate) flavours. No permutation is ever enumerated.
 fn minimum_cost_colouring(
     distribution: &FlavourDistribution,
     placed: &[PlacedRequest],
@@ -862,50 +776,21 @@ fn minimum_cost_colouring(
     Ok((flavour_indices, total_cost))
 }
 
-/// Keep only a deterministic least-cost admissible online distribution.
-///
-/// Since every retained distribution has the same feasible-placement set and
-/// online QoS checks depend only on the aggregate distribution, a strictly
-/// cheaper distribution dominates every dearer one. Equal-cost ties keep the
-/// lexicographically first count vector, avoiding deletion of the whole tie.
-fn prune_online_dominated_distributions(
-    distributions: Vec<FlavourDistribution>,
-    placed: &[PlacedRequest],
-    flavours: &[Flavour],
-) -> Result<Vec<FlavourDistribution>, SolverError> {
-    let cost_profile = DistributionCostProfile::new(placed, flavours)?;
-    let candidate_costs: Vec<_> = distributions
-        .iter()
-        .map(|distribution| cost_profile.cost_for_distribution(distribution, flavours))
-        .collect::<Result<_, _>>()?;
-    let Some(best_index) = (0..distributions.len()).min_by(|left, right| {
-        candidate_costs[*left]
-            .total_cmp(&candidate_costs[*right])
-            .then_with(|| {
-                distributions[*left]
-                    .counts
-                    .cmp(&distributions[*right].counts)
-            })
-    }) else {
-        return Ok(distributions);
-    };
-    Ok(vec![distributions[best_index].clone()])
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use crate::engine::qos::QosProfileId;
     use crate::engine::solver::{
-        CommitReport, ErrorTotals, ErrorWindowInput, QoSProfileInput, SolveInput, SolveRequest,
-        SolverAlgorithm, SolverScope,
+        ErrorTotals, ErrorWindowInput, QoSProfileInput, SolveInput, SolveRequest, SolverAlgorithm,
+        SolverScope,
     };
-    use crate::types::{Assignment, CapacityTier, Flavour};
+    use crate::types::{CapacityTier, Flavour};
 
     use super::{
-        FlavourDistribution, TwoFAlgorithm, TwoFDelta, TwoFMode, TwoFState, enumerate_colourings,
-        minimum_cost_colouring, offline_greedy_colouring, prune_online_dominated_distributions,
+        FlavourDistribution, PlacedRequest, TwoFAlgorithm, TwoFMode, cheapest_admissible_mix,
+        enumerate_colourings, enumerate_count_vectors, minimum_cost_colouring,
+        offline_greedy_colouring,
     };
 
     fn request(id: u64, arrival_slot: i32, deadline_slot: i32) -> SolveRequest {
@@ -946,6 +831,7 @@ mod tests {
                 profile_id: QosProfileId::default_profile(),
                 flavours,
                 cumulative_error_constraint_active: false,
+                cumulative_error_hard_limit: false,
                 cumulative_err: ErrorTotals::default(),
                 err_by_slot: HashMap::new(),
                 max_average_error: 100.0,
@@ -968,13 +854,257 @@ mod tests {
     fn solve(
         mode: TwoFMode,
         input: &SolveInput,
-        dominance_pruning: bool,
     ) -> Result<crate::engine::solver::SolverProposal, crate::engine::solver::SolverError> {
-        let algorithm = TwoFAlgorithm::new(mode, dominance_pruning);
+        let algorithm = TwoFAlgorithm::new(mode);
         let solver_scope = scope(input.carbon_forecast.len());
         let state = algorithm.initial_state(&solver_scope);
         let (proposal, _) = algorithm.solve(&state, &solver_scope, input)?;
         Ok(proposal)
+    }
+
+    /// Placed requests with the given Stage-1 unit costs, all in slot 0.
+    fn placed_with_prices(prices: &[f64]) -> Vec<PlacedRequest> {
+        prices
+            .iter()
+            .enumerate()
+            .map(|(index, unit_cost)| PlacedRequest {
+                request_id: index as u64 + 1,
+                slot: 0,
+                late: false,
+                unit_cost: *unit_cost,
+            })
+            .collect()
+    }
+
+    /// Input whose current window may add `window_budget` more error in total
+    /// to a batch of `request_count` requests (cumulative limit off).
+    fn input_with_window_budget(
+        flavours: Vec<Flavour>,
+        request_count: usize,
+        window_budget: f64,
+    ) -> SolveInput {
+        let mut solve_input = input(
+            (0..request_count)
+                .map(|id| request(id as u64 + 1, 0, 0))
+                .collect(),
+            vec![1.0],
+            flavours,
+        );
+        // threshold 1.0, empty history: allowed total error == count * 1.0,
+        // so shift the threshold to get exactly `window_budget`.
+        solve_input.qos.max_average_error = window_budget / request_count as f64;
+        solve_input
+    }
+
+    /// Cost of a mix in profile order, as Stage 3 would pay for it.
+    fn stage_three_cost(
+        mix: &FlavourDistribution,
+        placed: &[PlacedRequest],
+        flavours: &[Flavour],
+    ) -> f64 {
+        minimum_cost_colouring(mix, placed, flavours).unwrap().1
+    }
+
+    /// The README's worked example: five requests, error budget 15.
+    #[test]
+    fn worked_example_from_the_documentation() {
+        let flavours = vec![
+            flavour("Accurate", 0.0, 60.0),
+            flavour("Balanced", 2.5, 30.0),
+            flavour("Fast", 5.0, 10.0),
+        ];
+        let placed = placed_with_prices(&[1.0, 1.0, 2.0, 4.0, 6.0]);
+        let solve_input = input_with_window_budget(flavours.clone(), 5, 15.0);
+
+        let mix = cheapest_admissible_mix(&solve_input, &placed)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(mix.counts, vec![2, 0, 3]);
+        assert_eq!(stage_three_cost(&mix, &placed, &flavours), 240.0);
+    }
+
+    /// The boundary search must match a brute-force scan of every mix, across
+    /// random flavour sets (including dominated and equal-error flavours),
+    /// prices, histories and both budget types.
+    #[test]
+    fn boundary_search_matches_brute_force_enumeration() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+
+        let mut rng = SmallRng::seed_from_u64(2024);
+        for case in 0..600 {
+            let flavour_count = rng.gen_range(1..=4);
+            let flavours: Vec<Flavour> = (0..flavour_count)
+                .map(|index| {
+                    flavour(
+                        &format!("F{index}"),
+                        // Coarse grids create ties and dominated flavours.
+                        rng.gen_range(0..=6) as f64 * 0.75,
+                        rng.gen_range(1..=8) as f64 * 5.0,
+                    )
+                })
+                .collect();
+            let request_count = rng.gen_range(1..=10);
+            let prices: Vec<f64> = (0..request_count)
+                .map(|_| rng.gen_range(1..=8) as f64 * 0.5)
+                .collect();
+            let placed = placed_with_prices(&prices);
+
+            let mut solve_input = input(
+                (0..request_count)
+                    .map(|id| request(id as u64 + 1, 0, 0))
+                    .collect(),
+                vec![1.0],
+                flavours.clone(),
+            );
+            solve_input.qos.max_average_error = rng.gen_range(0.0..5.0);
+            solve_input.qos.error_window.baseline_err = ErrorTotals {
+                sum: rng.gen_range(0.0..20.0),
+                count: rng.gen_range(0..8) as f64,
+            };
+            if rng.gen_bool(0.5) {
+                solve_input.qos.cumulative_error_hard_limit = true;
+                solve_input.qos.cumulative_err = ErrorTotals {
+                    sum: rng.gen_range(0.0..60.0),
+                    count: rng.gen_range(0..20) as f64,
+                };
+            }
+
+            let mut brute_force_best: Option<f64> = None;
+            enumerate_count_vectors(
+                flavour_count,
+                request_count,
+                &mut Vec::new(),
+                &mut |counts| {
+                    let added: f64 = counts
+                        .iter()
+                        .zip(&flavours)
+                        .map(|(count, flavour)| *count as f64 * flavour.error)
+                        .sum();
+                    if super::batch_error_is_admissible(&solve_input, request_count, added) {
+                        let mix = FlavourDistribution {
+                            counts: counts.to_vec(),
+                        };
+                        let cost = stage_three_cost(&mix, &placed, &flavours);
+                        brute_force_best = Some(brute_force_best.map_or(cost, |b| b.min(cost)));
+                    }
+                },
+            );
+
+            let found = cheapest_admissible_mix(&solve_input, &placed).unwrap();
+            match (found, brute_force_best) {
+                (None, None) => {}
+                (Some(mix), Some(best)) => {
+                    let added: f64 = mix
+                        .counts
+                        .iter()
+                        .zip(&flavours)
+                        .map(|(count, flavour)| *count as f64 * flavour.error)
+                        .sum();
+                    assert!(
+                        super::batch_error_is_admissible(&solve_input, request_count, added),
+                        "case {case}: returned mix is not admissible"
+                    );
+                    assert_eq!(mix.counts.iter().sum::<usize>(), request_count);
+                    let cost = stage_three_cost(&mix, &placed, &flavours);
+                    assert!(
+                        (cost - best).abs() <= 1e-9 * best.max(1.0),
+                        "case {case}: search cost {cost} != brute force {best}"
+                    );
+                }
+                (found, best) => panic!("case {case}: found {found:?} but brute force {best:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn mix_search_reports_infeasibility_when_even_the_most_accurate_mix_fails() {
+        let flavours = vec![flavour("Accurate", 1.0, 60.0), flavour("Fast", 5.0, 10.0)];
+        let placed = placed_with_prices(&[1.0, 1.0, 1.0]);
+        // Budget 2 < 3 requests * minimum error 1.
+        let solve_input = input_with_window_budget(flavours, 3, 2.0);
+
+        assert!(
+            cheapest_admissible_mix(&solve_input, &placed)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dominated_flavours_never_receive_requests() {
+        let flavours = vec![
+            flavour("Slow-and-sloppy", 4.0, 50.0), // dominated by Balanced
+            flavour("Accurate", 0.0, 60.0),
+            flavour("Balanced", 2.0, 30.0),
+            flavour("Fast", 5.0, 10.0),
+        ];
+        let placed = placed_with_prices(&[1.0; 8]);
+        let solve_input = input_with_window_budget(flavours, 8, 20.0);
+
+        let mix = cheapest_admissible_mix(&solve_input, &placed)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(mix.counts[0], 0);
+        assert_eq!(mix.counts.iter().sum::<usize>(), 8);
+    }
+
+    /// Batches of thousands of requests must be solved without enumerating
+    /// the millions of possible mixes, and must respect the budget.
+    #[test]
+    fn mix_search_handles_five_thousand_requests() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+
+        let flavours = vec![
+            flavour("Accurate", 0.0, 60.0),
+            flavour("Balanced", 2.5, 30.0),
+            flavour("Fast", 5.0, 10.0),
+        ];
+        let mut rng = SmallRng::seed_from_u64(5000);
+        let prices: Vec<f64> = (0..5_000)
+            .map(|_| rng.gen_range(0.5..1.5) * [1.0, 1.5, 5.0][rng.gen_range(0..3)])
+            .collect();
+        let placed = placed_with_prices(&prices);
+        let solve_input = input_with_window_budget(flavours.clone(), 5_000, 4.0 * 5_000.0);
+
+        let started = std::time::Instant::now();
+        let mix = cheapest_admissible_mix(&solve_input, &placed)
+            .unwrap()
+            .unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(mix.counts.iter().sum::<usize>(), 5_000);
+        let added: f64 = mix
+            .counts
+            .iter()
+            .zip(&flavours)
+            .map(|(count, flavour)| *count as f64 * flavour.error)
+            .sum();
+        assert!(added <= 4.0 * 5_000.0 + 1e-6);
+    }
+
+    #[test]
+    fn hard_cumulative_limit_binds_even_when_the_window_is_loose() {
+        let flavours = vec![flavour("Accurate", 0.0, 60.0), flavour("Fast", 5.0, 10.0)];
+        let placed = placed_with_prices(&[1.0; 10]);
+        let mut solve_input = input_with_window_budget(flavours, 10, 50.0);
+        // History already sits exactly at the 4.0 threshold, so the batch may
+        // add at most 4.0 per request: 8 Fast would overshoot, 8 is the cap.
+        solve_input.qos.max_average_error = 4.0;
+        solve_input.qos.error_window.baseline_err = ErrorTotals::default();
+        solve_input.qos.cumulative_error_hard_limit = true;
+        solve_input.qos.cumulative_err = ErrorTotals {
+            sum: 400.0,
+            count: 100.0,
+        };
+
+        let mix = cheapest_admissible_mix(&solve_input, &placed)
+            .unwrap()
+            .unwrap();
+
+        // 10 requests * 4.0 = 40 total error allowed => at most 8 Fast.
+        assert_eq!(mix.counts, vec![2, 8]);
     }
 
     #[test]
@@ -996,7 +1126,7 @@ mod tests {
         ];
         solve_input.qos.error_window.future_slots = 1;
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(
             proposal
@@ -1012,7 +1142,7 @@ mod tests {
             vec![1.0, 1.0],
             vec![flavour("Only", 0.0, 1.0)],
         );
-        let tie_proposal = solve(TwoFMode::Online, &tie_input, false).unwrap();
+        let tie_proposal = solve(TwoFMode::Online, &tie_input).unwrap();
         assert_eq!(tie_proposal.placements[0].scheduled_slot, 0);
     }
 
@@ -1029,7 +1159,7 @@ mod tests {
             ],
         );
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(proposal.placements[0].flavour_name, "Quick");
     }
@@ -1047,7 +1177,7 @@ mod tests {
             count: 1.0,
         };
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(proposal.placements[0].flavour_name, "Accurate");
     }
@@ -1064,7 +1194,7 @@ mod tests {
             ],
         );
         solve_input.qos.max_average_error = 4.0;
-        solve_input.qos.cumulative_error_constraint_active = true;
+        solve_input.qos.cumulative_error_hard_limit = true;
         solve_input.qos.cumulative_err = ErrorTotals {
             sum: 399.5,
             count: 100.0,
@@ -1074,217 +1204,9 @@ mod tests {
             count: 1.0,
         };
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(proposal.placements[0].flavour_name, "Balanced");
-    }
-
-    #[test]
-    fn exhaustive_distributions_are_cached_by_batch_size_and_rechecked() {
-        let algorithm = TwoFAlgorithm::new(TwoFMode::Online, false);
-        let flavours = vec![
-            flavour("Accurate", 0.0, 60.0),
-            flavour("Balanced", 2.5, 30.0),
-            flavour("Fast", 5.0, 10.0),
-        ];
-        let make_input = |count| {
-            input(
-                (0..count).map(|id| request(id as u64 + 1, 0, 0)).collect(),
-                vec![1.0],
-                flavours.clone(),
-            )
-        };
-        let make_placed = |count| {
-            (0..count)
-                .map(|id| super::PlacedRequest {
-                    request_id: id as u64 + 1,
-                    slot: 0,
-                    late: false,
-                    unit_cost: 1.0,
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let input_26 = make_input(26);
-        let placed_26 = make_placed(26);
-        let mut state = TwoFState::default();
-        let (distributions_26, cached_26) = algorithm
-            .enumerate_online_distributions(&state, &input_26, &placed_26)
-            .unwrap();
-        assert_eq!(distributions_26.len(), 378);
-        let (size, flavour_count, complete_set) = cached_26.unwrap();
-        assert_eq!((size, flavour_count), (26, 3));
-        assert_eq!(complete_set.len(), 378);
-        state.remember_enumeration(size, flavour_count, complete_set);
-
-        let cached_26 = state.distributions_for(26, 3).unwrap();
-        assert_eq!(cached_26.len(), 378);
-
-        let mut stricter_input_26 = make_input(26);
-        stricter_input_26.qos.max_average_error = 0.0;
-        let (stricter_distributions, no_update) = algorithm
-            .enumerate_online_distributions(&state, &stricter_input_26, &placed_26)
-            .unwrap();
-        assert_eq!(
-            stricter_distributions
-                .iter()
-                .map(|distribution| distribution.counts.as_slice())
-                .collect::<Vec<_>>(),
-            vec![&[26, 0, 0][..]]
-        );
-        assert!(no_update.is_none());
-
-        let input_36 = make_input(36);
-        let placed_36 = make_placed(36);
-        let (distributions_36, cached_36) = algorithm
-            .enumerate_online_distributions(&state, &input_36, &placed_36)
-            .unwrap();
-        assert_eq!(distributions_36.len(), 703);
-        let (size, flavour_count, complete_set) = cached_36.unwrap();
-        state.remember_enumeration(size, flavour_count, complete_set);
-        assert_eq!(state.distributions_for(26, 3).unwrap().len(), 378);
-        assert_eq!(state.distributions_for(36, 3).unwrap().len(), 703);
-    }
-
-    #[test]
-    fn distribution_cache_evicts_complete_sets_within_its_memory_cap() {
-        let mut state = TwoFState::default();
-        state.remember_enumeration(
-            26,
-            3,
-            vec![
-                FlavourDistribution {
-                    counts: vec![26, 0, 0]
-                };
-                378
-            ],
-        );
-        state.remember_enumeration(
-            36,
-            3,
-            vec![
-                FlavourDistribution {
-                    counts: vec![36, 0, 0]
-                };
-                703
-            ],
-        );
-        assert_eq!(state.cached_distribution_count, 1_081);
-
-        state.remember_enumeration(
-            40,
-            3,
-            vec![
-                FlavourDistribution {
-                    counts: vec![40, 0, 0]
-                };
-                1_000
-            ],
-        );
-
-        assert!(state.distributions_for(26, 3).is_none());
-        assert_eq!(state.distributions_for(36, 3).unwrap().len(), 703);
-        assert_eq!(state.distributions_for(40, 3).unwrap().len(), 1_000);
-        assert_eq!(state.cached_distribution_count, 1_703);
-    }
-
-    #[test]
-    fn distribution_cache_is_updated_only_for_committed_proposals() {
-        let algorithm = TwoFAlgorithm::new(TwoFMode::Online, false);
-        let mut state = algorithm.initial_state(&scope(1));
-        let enumerated = vec![
-            FlavourDistribution { counts: vec![1, 0] },
-            FlavourDistribution { counts: vec![0, 1] },
-        ];
-        let delta = TwoFDelta {
-            enumerated_distributions: Some((1, 2, enumerated.clone())),
-        };
-
-        algorithm.merge(&mut state, delta, &CommitReport::default());
-        assert!(state.distributions_for(1, 2).is_none());
-
-        algorithm.merge(
-            &mut state,
-            TwoFDelta {
-                enumerated_distributions: Some((1, 2, enumerated.clone())),
-            },
-            &CommitReport {
-                assignments: vec![Assignment::new(
-                    1,
-                    0,
-                    "Fast".to_owned(),
-                    1.0,
-                    5.0,
-                    1.0,
-                    Some(0),
-                    Some(0),
-                )],
-            },
-        );
-        assert_eq!(state.distributions_for(1, 2).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn dominance_pruning_does_not_collapse_the_complete_enumeration_cache() {
-        let algorithm = TwoFAlgorithm::new(TwoFMode::Online, true);
-        let solve_input = input(
-            (0..26).map(|id| request(id + 1, 0, 0)).collect(),
-            vec![1.0],
-            vec![
-                flavour("Accurate", 0.0, 60.0),
-                flavour("Balanced", 2.5, 30.0),
-                flavour("Fast", 5.0, 10.0),
-            ],
-        );
-        let placed: Vec<_> = (0..26)
-            .map(|id| super::PlacedRequest {
-                request_id: id + 1,
-                slot: 0,
-                late: false,
-                unit_cost: 1.0,
-            })
-            .collect();
-
-        let (_, cached) = algorithm
-            .solve_online(&TwoFState::default(), &solve_input, &placed)
-            .unwrap();
-
-        assert_eq!(
-            cached.as_ref().map(|(size, count, _)| (*size, *count)),
-            Some((26, 3))
-        );
-        assert_eq!(cached.unwrap().2.len(), 378);
-    }
-
-    #[test]
-    fn dominance_pruning_does_not_change_the_selected_distribution() {
-        let solve_input = input(
-            (0..26).map(|id| request(id + 1, 0, 0)).collect(),
-            vec![1.0],
-            vec![
-                flavour("Accurate", 0.0, 60.0),
-                flavour("Balanced", 2.5, 30.0),
-                flavour("Fast", 5.0, 10.0),
-            ],
-        );
-
-        let with_pruning = solve(TwoFMode::Online, &solve_input, true).unwrap();
-        let without_pruning = solve(TwoFMode::Online, &solve_input, false).unwrap();
-
-        let selected = |proposal: &crate::engine::solver::SolverProposal| {
-            proposal
-                .placements
-                .iter()
-                .map(|placement| {
-                    (
-                        placement.req_id,
-                        placement.scheduled_slot,
-                        placement.flavour_name.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(selected(&with_pruning), selected(&without_pruning));
     }
 
     #[test]
@@ -1296,7 +1218,7 @@ mod tests {
         );
         solve_input.qos.max_average_error = 2.5;
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(
             proposal
@@ -1398,31 +1320,11 @@ mod tests {
             sum: 100.0,
             count: 1.0,
         };
-        solve_input.qos.cumulative_error_constraint_active = true;
+        solve_input.qos.cumulative_error_hard_limit = true;
 
-        let proposal = solve(TwoFMode::Offline, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Offline, &solve_input).unwrap();
 
         assert_eq!(proposal.placements[0].flavour_name, "Fast");
-    }
-
-    #[test]
-    fn online_dominance_keeps_the_least_cost_admissible_distribution() {
-        let distributions = vec![
-            FlavourDistribution { counts: vec![1, 0] },
-            FlavourDistribution { counts: vec![0, 1] },
-        ];
-        let placed = vec![super::PlacedRequest {
-            request_id: 1,
-            slot: 0,
-            late: false,
-            unit_cost: 2.0,
-        }];
-        let flavours = vec![flavour("Accurate", 0.0, 10.0), flavour("Fast", 5.0, 1.0)];
-
-        let kept = prune_online_dominated_distributions(distributions, &placed, &flavours).unwrap();
-
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].counts, vec![0, 1]);
     }
 
     #[test]
@@ -1433,8 +1335,8 @@ mod tests {
             vec![flavour("Accurate", 0.0, 10.0), flavour("Fast", 5.0, 1.0)],
         );
         solve_input.qos.max_average_error = 2.5;
-        solve_input.qos.cumulative_error_constraint_active = true;
-        let algorithm = TwoFAlgorithm::new(TwoFMode::Offline, false);
+        solve_input.qos.cumulative_error_hard_limit = true;
+        let algorithm = TwoFAlgorithm::new(TwoFMode::Offline);
         let placed = algorithm.place_requests(&scope(2), &solve_input).unwrap();
 
         let placements = offline_greedy_colouring(&solve_input, &placed)
@@ -1479,7 +1381,7 @@ mod tests {
             flavours,
         );
         solve_input.qos.max_average_error = 4.0;
-        solve_input.qos.cumulative_error_constraint_active = true;
+        solve_input.qos.cumulative_error_hard_limit = true;
 
         let placed: Vec<_> = (0..total_slots)
             .flat_map(|slot| {
@@ -1526,9 +1428,9 @@ mod tests {
         );
         solve_input.current_slot = 1;
         solve_input.qos.max_average_error = 1.0;
-        solve_input.qos.cumulative_error_constraint_active = true;
+        solve_input.qos.cumulative_error_hard_limit = true;
 
-        let proposal = solve(TwoFMode::Online, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Online, &solve_input).unwrap();
 
         assert_eq!(proposal.placements.len(), 1);
         assert_eq!(proposal.placements[0].flavour_name, "Fast");
@@ -1548,13 +1450,13 @@ mod tests {
             vec![flavour("Accurate", 0.0, 10.0), flavour("Fast", 5.0, 1.0)],
         );
         solve_input.qos.max_average_error = 3.0;
-        solve_input.qos.cumulative_error_constraint_active = true;
+        solve_input.qos.cumulative_error_hard_limit = true;
         solve_input.qos.cumulative_err = ErrorTotals {
             sum: 10.0,
             count: 1.0,
         };
 
-        let proposal = solve(TwoFMode::Offline, &solve_input, false).unwrap();
+        let proposal = solve(TwoFMode::Offline, &solve_input).unwrap();
 
         assert_eq!(proposal.placements.len(), 1);
         assert_eq!(proposal.placements[0].flavour_name, "Accurate");

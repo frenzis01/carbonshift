@@ -113,7 +113,7 @@ BATCH_ONLINE_CONTENT: Dict[str, Any] = {
         # "ant_colony",
         "2f"
         ],
-    "online_batch_sizes": [200,500,1000,5000],
+    "online_batch_sizes": [8,200,500,1000,5000],
     "additional_strategies": [],
 }
 

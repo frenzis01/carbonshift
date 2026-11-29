@@ -311,7 +311,7 @@ fn common_solve_input_uses_global_fixed_occupancy_and_profile_only_errors() {
 }
 
 #[test]
-fn common_solve_input_activates_hard_cumulative_limit_before_threshold_is_exceeded() {
+fn hard_cumulative_limit_is_always_on_while_shared_gate_waits_for_the_threshold() {
     let config = make_config(|_| {});
     let mut qos_profile = profile(
         "hard-cumulative",
@@ -350,7 +350,10 @@ fn common_solve_input_activates_hard_cumulative_limit_before_threshold_is_exceed
 
     assert_eq!(input.qos.cumulative_err.count, 1.0);
     assert_eq!(input.qos.cumulative_err.sum, 2.5);
-    assert!(input.qos.cumulative_error_constraint_active);
+    // The shared gate keeps its original meaning for request-by-request
+    // solvers; only the always-on flag read by 2F is set.
+    assert!(!input.qos.cumulative_error_constraint_active);
+    assert!(input.qos.cumulative_error_hard_limit);
 }
 
 #[test]

@@ -328,6 +328,7 @@ mod tests {
                     duration: 3.0,
                 }],
                 cumulative_error_constraint_active: false,
+                cumulative_error_hard_limit: false,
                 cumulative_err: ErrorTotals::default(),
                 err_by_slot: HashMap::new(),
                 max_average_error: 10.0,

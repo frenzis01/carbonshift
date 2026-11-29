@@ -315,6 +315,7 @@ mod tests {
             profile_id: QosProfileId::default_profile(),
             flavours,
             cumulative_error_constraint_active: false,
+            cumulative_error_hard_limit: false,
             cumulative_err: ErrorTotals::default(),
             err_by_slot,
             max_average_error: 10.0,
@@ -359,6 +360,7 @@ mod tests {
                 duration: 1.0,
             }],
             cumulative_error_constraint_active: false,
+            cumulative_error_hard_limit: false,
             cumulative_err: ErrorTotals::default(),
             err_by_slot,
             max_average_error: 0.5,
@@ -387,6 +389,7 @@ mod tests {
             profile_id: QosProfileId::default_profile(),
             flavours: vec![],
             cumulative_error_constraint_active: false,
+            cumulative_error_hard_limit: false,
             cumulative_err: ErrorTotals {
                 sum: 2.0,
                 count: 1.0,

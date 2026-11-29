@@ -206,7 +206,6 @@ fn online_batch_sizes_absent_defaults_to_none() {
     assert_eq!(bcfg.batch_sizes, vec![1, 4]);
     assert_eq!(bcfg.aco_n_ants, 40);
     assert_eq!(bcfg.aco_n_iterations, 10);
-    assert!(!bcfg.two_f_dominance_pruning);
 }
 
 #[test]
@@ -215,7 +214,6 @@ fn online_batch_sizes_explicit_value_is_parsed() {
         "explicit",
         r#"{"batch_sizes": [], "scenario_path": "s.json", "output_dir": "out",
                 "runner": {"online_batch_sizes": [1, 6, 12],
-                           "two_f_dominance_pruning": true,
                            "aco_n_ants": 24, "aco_n_iterations": 8}}"#,
     );
     let bcfg = load_benchmark_config(&path);
@@ -224,7 +222,6 @@ fn online_batch_sizes_explicit_value_is_parsed() {
     assert!(bcfg.batch_sizes.is_empty());
     assert_eq!(bcfg.aco_n_ants, 24);
     assert_eq!(bcfg.aco_n_iterations, 8);
-    assert!(bcfg.two_f_dominance_pruning);
 }
 
 #[test]

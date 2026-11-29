@@ -23,7 +23,6 @@ pub fn register_stateless_solvers(
     registry: &mut SolverRegistry,
     dp_config: DpAlgorithmConfig,
     hazard_seed: u64,
-    two_f_dominance_pruning: bool,
 ) -> Result<(), SolverError> {
     registry.register("dp", move || DpAlgorithm {
         config: dp_config.clone(),
@@ -47,12 +46,8 @@ pub fn register_stateless_solvers(
             hazard_seed ^ 0xA5A3_58D1_9E37_79B9,
         )
     })?;
-    registry.register("2f", move || {
-        TwoFAlgorithm::new(TwoFMode::Online, two_f_dominance_pruning)
-    })?;
-    registry.register("offline_2f", || {
-        TwoFAlgorithm::new(TwoFMode::Offline, false)
-    })?;
+    registry.register("2f", || TwoFAlgorithm::new(TwoFMode::Online))?;
+    registry.register("offline_2f", || TwoFAlgorithm::new(TwoFMode::Offline))?;
 
     Ok(())
 }
@@ -99,9 +94,8 @@ pub fn register_all_solvers(
     dp_config: DpAlgorithmConfig,
     swarm_config: &SwarmConfig,
     hazard_seed: u64,
-    two_f_dominance_pruning: bool,
 ) -> Result<(), SolverError> {
-    register_stateless_solvers(registry, dp_config, hazard_seed, two_f_dominance_pruning)?;
+    register_stateless_solvers(registry, dp_config, hazard_seed)?;
     register_stateful_solvers(registry, swarm_config)?;
     Ok(())
 }
@@ -166,6 +160,7 @@ mod tests {
                     duration: 10.0,
                 }],
                 cumulative_error_constraint_active: false,
+                cumulative_error_hard_limit: false,
                 cumulative_err: ErrorTotals {
                     count: 0.0,
                     sum: 0.0,
@@ -190,7 +185,7 @@ mod tests {
 
     fn runtime_for_scope(name: &str, solver_scope: SolverScope) -> Box<dyn SolverRuntime> {
         let mut registry = SolverRegistry::default();
-        register_stateless_solvers(&mut registry, config(), 42, false).unwrap();
+        register_stateless_solvers(&mut registry, config(), 42).unwrap();
         registry.create(name, solver_scope).unwrap()
     }
 
@@ -813,14 +808,7 @@ mod tests {
     fn all_engines_are_available_from_the_common_registry_composition() {
         let application_config = crate::engine::config::Config::default();
         let mut registry = SolverRegistry::default();
-        register_all_solvers(
-            &mut registry,
-            config(),
-            &application_config.swarm,
-            42,
-            application_config.solver.two_f_dominance_pruning,
-        )
-        .unwrap();
+        register_all_solvers(&mut registry, config(), &application_config.swarm, 42).unwrap();
         let scope = scope();
 
         for name in [

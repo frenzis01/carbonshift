@@ -164,13 +164,9 @@ once per scenario:
 - `bandit` and `ant_colony`: use the common engine kernels, with a fresh
   runtime and learned state for each run. The live scheduler and offline
   runner use the same common engine registry.
-- `2f`: uses fixed placements, aggregate flavour distributions, and exact
-  rearrangement assignment. It exhaustively enumerates feasible distributions
-  and caches complete count-vector sets by batch size and flavour count, up to
-  a 2,000-distribution total. Larger sets are still exhaustively searched but
-  are not cached. The optional `two_f_dominance_pruning` setting defaults to
-  `false`; `run_battery.py` accepts it at the top level, and the live service
-  reads `TWO_F_DOMINANCE_PRUNING`.
+- `2f`: fixes slots in EDF order, then picks the cheapest flavour mix that respects the quality rules and hands the flavours out by exact rearrangement.
+  It is optimal for the fixed slots, takes well under a millisecond for batches of 5,000 requests, and has no tunable settings.
+  See [`TWO_F_ALGORITHM.md`](../../rust/TWO_F_ALGORITHM.md) and [`TWO_F_FLAVOUR_MIX_SEARCH.md`](../../rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
 
 ## Online strategies
 

@@ -41,13 +41,7 @@ pub(super) fn build_solver_registry(
         timeout_secs: config.solver.dp_timeout,
     };
     let mut registry = SolverRegistry::default();
-    register_all_solvers(
-        &mut registry,
-        dp_config,
-        &config.swarm,
-        hazard_seed,
-        config.solver.two_f_dominance_pruning,
-    )?;
+    register_all_solvers(&mut registry, dp_config, &config.swarm, hazard_seed)?;
     Ok(registry)
 }
 
@@ -117,6 +111,8 @@ pub(super) fn project_scenario_to_solve_input(
             profile_id,
             flavours: assignment.flavours.to_vec(),
             cumulative_error_constraint_active: assignment.global_error_constraint_enabled
+                && assignment.global_error_constraint_hard,
+            cumulative_error_hard_limit: assignment.global_error_constraint_enabled
                 && assignment.global_error_constraint_hard,
             cumulative_err: ErrorTotals::default(),
             err_by_slot: HashMap::new(),

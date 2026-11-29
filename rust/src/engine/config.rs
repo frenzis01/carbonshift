@@ -29,9 +29,6 @@ pub struct SolverConfig {
     /// Flush partial profile batches after their oldest request has waited this
     /// many virtual seconds (0 = disabled). A flush still needs an available worker.
     pub batch_timeout_secs: f64,
-    /// Enable Online 2F's exact flavour-distribution dominance pruning.
-    /// Offline 2F enforces only the global cumulative error limit.
-    pub two_f_dominance_pruning: bool,
 }
 
 /// Settings used to generate and pace synthetic or replayed workloads.
@@ -182,7 +179,6 @@ impl Default for SolverConfig {
             dp_timeout: 30.0,
             max_batch_solver_parallelism: 12,
             batch_timeout_secs: 0.0,
-            two_f_dominance_pruning: false,
         }
     }
 }
@@ -386,11 +382,6 @@ mod tests {
         assert_eq!(cfg.flavours[0].error, 0.0);
         assert_eq!(cfg.flavours[2].error, 5.0);
         assert!(cfg.flavours[0].duration > cfg.flavours[2].duration);
-    }
-
-    #[test]
-    fn two_f_dominance_pruning_defaults_to_disabled() {
-        assert!(!Config::default().solver.two_f_dominance_pruning);
     }
 
     #[test]
