@@ -167,10 +167,13 @@ once per scenario:
 - `2f`: fixes slots in EDF order, then picks the cheapest flavour mix that respects the quality rules and hands the flavours out by exact rearrangement.
   It is optimal for the fixed slots, takes well under a millisecond for batches of 5,000 requests, and has no tunable settings.
   See [`TWO_F_ALGORITHM.md`](../../rust/TWO_F_ALGORITHM.md) and [`TWO_F_FLAVOUR_MIX_SEARCH.md`](../../rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
+- `2f_replan`: `2f` that also re-solves every not-yet-due assignment of the profile with each new batch, so earlier commitments can move when later requests arrive.
+  It runs with a single solver worker (nshift forces it) and `replan_max_requests` (default 0 = no cap) bounds how many assignments one batch replans, soonest-scheduled first.
+  `multiple_runs.py` runs it in the `2f` phase and exposes the cap as `REPLAN_MAX_REQUESTS`.
 
 ## Online strategies
 
-Set `hazard`, `bandit`, `ant_colony`, `singleton_best`, `2f`,
+Set `hazard`, `bandit`, `ant_colony`, `singleton_best`, `2f`, `2f_replan`,
 `random_slotflav`, or `random_flav` in
 `online_strategies` to run it through the streaming scheduler. The same engine
 implementations are available offline through `additional_strategies`.
@@ -189,7 +192,7 @@ and chooses a random flavour. Offline configuration uses the corresponding
 `random_slot` / `arrival_slot` and `offline_random_slot` /
 `offline_arrival_slot` policy names are rejected by nshift.
 
-`ant_colony`, `bandit`, `hazard`, `singleton_best`, `2f`, `random_slotflav`, and
+`ant_colony`, `bandit`, `hazard`, `singleton_best`, `2f`, `2f_replan`, `random_slotflav`, and
 `random_flav` use the
 `online_batch_sizes` sweep. Batch size changes when request-level strategies
 observe committed feedback, so compare both runtime and scheduling quality.

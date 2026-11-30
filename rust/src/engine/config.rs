@@ -29,6 +29,42 @@ pub struct SolverConfig {
     /// Flush partial profile batches after their oldest request has waited this
     /// many virtual seconds (0 = disabled). A flush still needs an available worker.
     pub batch_timeout_secs: f64,
+    /// Re-solve the profile's not-yet-due assignments together with every new
+    /// batch, so earlier commitments can move when later requests arrive.
+    /// Only valid for the `2f` solver with one worker; see
+    /// [`SolverConfig::validate_replan`].
+    pub replan_future_assignments: bool,
+    /// Upper bound on how many already-assigned requests one batch may replan,
+    /// soonest-scheduled first; the rest stay fixed as occupancy (0 = no limit).
+    pub replan_max_requests: usize,
+}
+
+impl SolverConfig {
+    /// Check that the replanning switch is combined only with what it supports.
+    ///
+    /// Replanning removes assignments from the claim snapshot and replaces
+    /// them at commit. A second concurrent worker could snapshot and replace
+    /// the same assignments, so one worker is a hard requirement. The
+    /// optimality argument is written for `2f` only, so other engines are
+    /// rejected instead of silently trusted.
+    pub fn validate_replan(&self) -> Result<(), String> {
+        if !self.replan_future_assignments {
+            return Ok(());
+        }
+        if self.solver_strategy != "2f" {
+            return Err(format!(
+                "replanning is only supported by the '2f' solver, not '{}'",
+                self.solver_strategy
+            ));
+        }
+        if self.max_batch_solver_parallelism != 1 {
+            return Err(format!(
+                "replanning requires max_batch_solver_parallelism == 1, got {}",
+                self.max_batch_solver_parallelism
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Settings used to generate and pace synthetic or replayed workloads.
@@ -179,6 +215,8 @@ impl Default for SolverConfig {
             dp_timeout: 30.0,
             max_batch_solver_parallelism: 12,
             batch_timeout_secs: 0.0,
+            replan_future_assignments: false,
+            replan_max_requests: 0,
         }
     }
 }
@@ -382,6 +420,30 @@ mod tests {
         assert_eq!(cfg.flavours[0].error, 0.0);
         assert_eq!(cfg.flavours[2].error, 5.0);
         assert!(cfg.flavours[0].duration > cfg.flavours[2].duration);
+    }
+
+    #[test]
+    fn replanning_requires_the_2f_solver_and_a_single_worker() {
+        let mut solver = SolverConfig::default();
+        // Off by default, so every existing configuration stays valid.
+        assert!(solver.validate_replan().is_ok());
+
+        solver.replan_future_assignments = true;
+        solver.solver_strategy = "2f".to_owned();
+        solver.max_batch_solver_parallelism = 1;
+        assert!(solver.validate_replan().is_ok());
+
+        solver.max_batch_solver_parallelism = 2;
+        assert!(
+            solver
+                .validate_replan()
+                .unwrap_err()
+                .contains("parallelism")
+        );
+
+        solver.max_batch_solver_parallelism = 1;
+        solver.solver_strategy = "dp".to_owned();
+        assert!(solver.validate_replan().unwrap_err().contains("'2f'"));
     }
 
     #[test]

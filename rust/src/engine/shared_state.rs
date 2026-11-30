@@ -74,6 +74,7 @@ struct SolverSnapshotScope {
 fn solver_snapshot_scope(
     profile_id: &QosProfileId,
     requests: &[Request],
+    replanned: &[Request],
     current_slot: i32,
     total_slots: i32,
     error_window: &ErrorWindowPolicy,
@@ -90,6 +91,7 @@ fn solver_snapshot_scope(
     // slot is also included because overdue requests may be assigned late now.
     let latest_arrival_slot = requests
         .iter()
+        .chain(replanned)
         .map(|request| request.arrival_slot)
         .max()
         .unwrap_or(current_slot);
@@ -121,6 +123,39 @@ fn solver_snapshot_scope(
 }
 
 impl SolverSnapshot {
+    /// Remove assignments from this snapshot's view of committed state.
+    ///
+    /// Used when a worker re-solves them: their capacity positions and error
+    /// contribution must not count as fixed history, otherwise they would
+    /// block slots and budget that the new plan is free to reuse. Only the
+    /// snapshot changes; the live assignments are replaced at commit.
+    fn exclude_assignments(&mut self, assignments: &[Assignment]) {
+        for assignment in assignments {
+            let slot = assignment.scheduled_slot;
+            if let Some(count) = self.baseline_slot_counts.get_mut(&slot) {
+                *count -= 1;
+                if *count <= 0 {
+                    self.baseline_slot_counts.remove(&slot);
+                }
+            }
+            self.global_error_sum -= assignment.error;
+            self.global_assignment_count = self.global_assignment_count.saturating_sub(1);
+            if let Some(stats) = self.profile_error_stats.get_mut(&assignment.qos_profile_id) {
+                stats.error_sum -= assignment.error;
+                stats.count = stats.count.saturating_sub(1);
+                stats.avg = if stats.count > 0 {
+                    stats.error_sum / stats.count as f64
+                } else {
+                    0.0
+                };
+            }
+            subtract_slot_error(&mut self.global_slot_errors, slot, assignment.error);
+            if let Some(slots) = self.profile_slot_errors.get_mut(&assignment.qos_profile_id) {
+                subtract_slot_error(slots, slot, assignment.error);
+            }
+        }
+    }
+
     /// Weighted error stats for the window
     /// `[center − window_past, center + window_future]`.
     pub fn get_window_error_stats(
@@ -241,6 +276,19 @@ fn sum_slot_error_totals(
         })
 }
 
+/// Take one assignment's error out of a slot's totals, dropping the slot once
+/// it is empty so no floating-point residue is left behind. Slots outside a
+/// snapshot's range are simply absent and need no change.
+fn subtract_slot_error(slots: &mut BTreeMap<i32, SlotErrorTotals>, slot: i32, error: f64) {
+    if let Some(totals) = slots.get_mut(&slot) {
+        totals.error_sum -= error;
+        totals.count = totals.count.saturating_sub(1);
+        if totals.count == 0 {
+            slots.remove(&slot);
+        }
+    }
+}
+
 /// Weight for a slot at `distance` before the active past window.
 pub(crate) fn linear_past_decay_weight(past_decay_slots: i32, distance: i32) -> f64 {
     if past_decay_slots <= 0 || distance <= 0 || distance > past_decay_slots {
@@ -280,9 +328,24 @@ fn window_error_average_with_decayed_past(
 
 /// Requests claimed by a worker together with their atomic shared-state snapshot.
 pub struct ClaimedRequestBatch {
+    /// Newly queued requests. Only these may be returned to the queue when
+    /// the batch fails, because they have no assignment yet.
     pub requests: Vec<Request>,
+    /// Already-assigned, not-yet-due requests that the worker re-solves along
+    /// with `requests` (empty unless replanning was requested). Their old
+    /// assignments stay live in shared state until the new ones replace them
+    /// at commit, so a failed solve leaves them untouched.
+    pub replanned: Vec<Request>,
     pub profile_pending_count: usize,
     pub snapshot: SolverSnapshot,
+}
+
+/// Ask a claim to also pick up the profile's not-yet-due assignments.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplanClaim {
+    /// Cap on how many assignments are picked up, soonest-scheduled first
+    /// (0 = no cap).
+    pub max_requests: usize,
 }
 
 // ─── inner (lock-guarded) data ────────────────────────────────────────────────
@@ -369,6 +432,48 @@ impl Inner {
         // Commits and replans change the live population, so replace this
         // slot's point with the state visible after the latest assignment.
         self.refresh_error_history_snapshot_for_profile(&profile_id);
+    }
+
+    /// Assignments of `profile_id` that are still in the future (strictly after
+    /// `current_slot`), so nothing has been dispatched for them yet and a
+    /// replan can still change them. Soonest slot first, request ID within a
+    /// slot, which keeps a capped selection deterministic. Assignments
+    /// without recorded arrival/deadline cannot be re-solved and are skipped.
+    fn replannable_assignments(
+        &self,
+        profile_id: &QosProfileId,
+        current_slot: i32,
+        max_requests: usize,
+    ) -> Vec<Assignment> {
+        let limit = if max_requests == 0 {
+            usize::MAX
+        } else {
+            max_requests
+        };
+        let mut selected = Vec::new();
+        for by_profile in self
+            .assignment_ids_by_slot_profile
+            .range(current_slot.saturating_add(1)..)
+            .map(|(_, by_profile)| by_profile)
+        {
+            let Some(ids) = by_profile.get(profile_id) else {
+                continue;
+            };
+            let mut ids: Vec<u64> = ids.iter().copied().collect();
+            ids.sort_unstable();
+            for id in ids {
+                if selected.len() >= limit {
+                    return selected;
+                }
+                if let Some(assignment) = self.assignments.get(&id)
+                    && assignment.arrival_slot.is_some()
+                    && assignment.deadline_slot.is_some()
+                {
+                    selected.push(assignment.clone());
+                }
+            }
+        }
+        selected
     }
 
     fn global_error_history_point(&self) -> ErrorHistoryPoint {
@@ -859,12 +964,19 @@ impl SharedState {
 
     /// Atomically claim one profile-homogeneous batch and capture the exact
     /// committed-state snapshot that its worker must use.
+    ///
+    /// With `replan`, the profile's not-yet-due assignments are picked up in
+    /// the same critical section and removed *from the snapshot only*: the
+    /// worker then sees their capacity slots and error contribution as free,
+    /// exactly as if they were still pending. The live assignments are not
+    /// touched, so a failed or rejected solve needs no rollback.
     pub fn claim_pending_requests_for_profile_with_snapshot(
         &self,
         profile_id: &QosProfileId,
         count: usize,
         total_slots: i32,
         default_error_window: &ErrorWindowPolicy,
+        replan: Option<ReplanClaim>,
     ) -> Result<ClaimedRequestBatch, String> {
         let mut g = self.inner.lock().unwrap();
         let profile_pending_count = g
@@ -883,6 +995,34 @@ impl SharedState {
         }
         g.pending = remaining;
 
+        // Replanning needs new work to justify a re-solve, and a profile
+        // snapshot to attach to the rebuilt requests (they carry the same
+        // immutable QoS contract as the new ones).
+        let replanned_assignments = match replan {
+            Some(replan) if !requests.is_empty() => {
+                g.replannable_assignments(profile_id, g.current_slot, replan.max_requests)
+            }
+            _ => Vec::new(),
+        };
+        let qos_profile = requests
+            .first()
+            .and_then(|request| request.qos_profile.clone());
+        let replanned: Vec<Request> = replanned_assignments
+            .iter()
+            .map(|assignment| {
+                let mut request = Request::new(
+                    assignment.request_id,
+                    assignment.arrival_slot.unwrap_or(assignment.scheduled_slot),
+                    assignment
+                        .deadline_slot
+                        .unwrap_or(assignment.scheduled_slot),
+                );
+                request.qos_profile = qos_profile.clone();
+                request.qos_profile_id = assignment.qos_profile_id.clone();
+                request
+            })
+            .collect();
+
         // Requests in this batch share a profile ID. Prefer the immutable
         // policy captured on the request; unprofiled simulation requests use
         // the default policy supplied by the scheduler.
@@ -894,6 +1034,7 @@ impl SharedState {
         let scope = solver_snapshot_scope(
             profile_id,
             &requests,
+            &replanned,
             g.current_slot,
             total_slots,
             error_window,
@@ -942,7 +1083,7 @@ impl SharedState {
             BTreeMap::new()
         };
 
-        let snapshot = SolverSnapshot {
+        let mut snapshot = SolverSnapshot {
             baseline_slot_counts,
             global_error_sum: g.global_error_sum,
             global_assignment_count: g.global_assignment_count,
@@ -950,8 +1091,10 @@ impl SharedState {
             profile_slot_errors,
             global_slot_errors,
         };
+        snapshot.exclude_assignments(&replanned_assignments);
         Ok(ClaimedRequestBatch {
             requests,
+            replanned,
             profile_pending_count,
             snapshot,
         })
@@ -1578,7 +1721,9 @@ impl SharedState {
     /// mutex, then the whole materialized batch is committed before releasing
     /// the lock. A proposal may have been solved from an older snapshot; it is
     /// accepted as-is rather than re-solved or rejected for intervening QoS
-    /// changes.
+    /// changes. A placement may replace an existing assignment of the same
+    /// profile (replanning) only while that assignment is still in the future;
+    /// otherwise the whole proposal is rejected and nothing is committed.
     pub fn materialize_and_commit_proposal(
         &self,
         proposal: &SolverProposal,
@@ -1686,6 +1831,16 @@ impl SharedState {
                     return Err(format!(
                         "request {} is already committed to another QoS profile",
                         placement.req_id
+                    ));
+                }
+                // A replaced assignment must still be in the future. Once its
+                // slot is current or past, the dispatcher may already have sent
+                // it to the executor, so moving it would run it twice.
+                if previous.scheduled_slot <= g.current_slot {
+                    return Err(format!(
+                        "request {} is already due in slot {} (current slot {}) \
+                         and can no longer be replanned",
+                        placement.req_id, previous.scheduled_slot, g.current_slot
                     ));
                 }
                 let previous_count = slot_counts.entry(previous.scheduled_slot).or_default();
@@ -2058,6 +2213,7 @@ mod tests {
                 1,
                 24,
                 &default_error_window,
+                None,
             )
             .unwrap();
 
@@ -2110,6 +2266,7 @@ mod tests {
                 1,
                 24,
                 &default_error_window,
+                None,
             )
             .unwrap();
 
@@ -2141,6 +2298,163 @@ mod tests {
         assert_eq!(window.error_sum, 18.0);
     }
 
+    /// Slot 2 is "now". The profile has one executed (slot 1), one due (slot 2),
+    /// two replannable (slots 3 and 4) and one future assignment that lacks
+    /// arrival/deadline (slot 5) and so cannot be re-solved. Another profile
+    /// holds a future assignment too.
+    fn replan_fixture() -> (SharedState, QosProfileId) {
+        let state = SharedState::new();
+        state.set_current_slot(2);
+        let profile_id = QosProfileId::parse("replan-profile").unwrap();
+        state.add_assignments(vec![
+            make_profiled_assignment(10, 1, 9.0, "replan-profile"),
+            make_profiled_assignment(11, 2, 8.0, "replan-profile"),
+            make_profiled_assignment(12, 4, 3.0, "replan-profile"),
+            make_profiled_assignment(13, 3, 1.0, "replan-profile"),
+            make_profiled_assignment(14, 3, 5.0, "other-profile"),
+            Assignment::new_for_profile(
+                15,
+                5,
+                "Accurate".to_string(),
+                1.0,
+                2.0,
+                60.0,
+                None,
+                None,
+                profile_id.clone(),
+            ),
+        ]);
+        state.add_request(Request::new_for_qos_profile(
+            100,
+            2,
+            8,
+            Arc::new(test_profile("replan-profile")),
+        ));
+        (state, profile_id)
+    }
+
+    fn claim_with_replan(
+        state: &SharedState,
+        profile_id: &QosProfileId,
+        replan: Option<ReplanClaim>,
+    ) -> ClaimedRequestBatch {
+        let window = ErrorWindowPolicy {
+            past_slots: 0,
+            future_slots: 0,
+            past_decay_slots: 0,
+        };
+        state
+            .claim_pending_requests_for_profile_with_snapshot(profile_id, 1, 24, &window, replan)
+            .unwrap()
+    }
+
+    #[test]
+    fn replan_claim_releases_future_assignments_from_the_snapshot_only() {
+        let (state, profile_id) = replan_fixture();
+
+        let batch = claim_with_replan(&state, &profile_id, Some(ReplanClaim { max_requests: 0 }));
+
+        // Soonest slot first; due, executed, other-profile and unrecoverable
+        // assignments are not offered for replanning.
+        let replanned: Vec<_> = batch
+            .replanned
+            .iter()
+            .map(|request| (request.id, request.arrival_slot, request.deadline_slot))
+            .collect();
+        assert_eq!(replanned, vec![(13, 3, 4), (12, 4, 5)]);
+        assert!(
+            batch.replanned.iter().all(
+                |request| request.qos_profile.is_some() && request.qos_profile_id == profile_id
+            )
+        );
+
+        // The snapshot treats them as free capacity and free error budget.
+        assert_eq!(
+            batch.snapshot.baseline_slot_counts,
+            HashMap::from([(2, 1), (3, 1), (5, 1)])
+        );
+        let stats = batch.snapshot.get_profile_error_stats(&profile_id);
+        assert_eq!(stats.count, 3);
+        assert!((stats.error_sum - 19.0).abs() < 1e-9);
+
+        // Live state is untouched, so a failed solve needs no rollback.
+        assert_eq!(state.get_assignment(12).unwrap().scheduled_slot, 4);
+        assert_eq!(state.get_assignment(13).unwrap().scheduled_slot, 3);
+        assert_eq!(state.get_profile_error_stats(&profile_id).count, 5);
+    }
+
+    #[test]
+    fn replan_claim_cap_keeps_the_soonest_assignments_and_fixes_the_rest() {
+        let (state, profile_id) = replan_fixture();
+
+        let batch = claim_with_replan(&state, &profile_id, Some(ReplanClaim { max_requests: 1 }));
+
+        assert_eq!(
+            batch.replanned.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![13]
+        );
+        // The unreplanned request at slot 4 still counts as occupancy.
+        assert_eq!(batch.snapshot.baseline_slot_counts.get(&4), Some(&1));
+        assert_eq!(batch.snapshot.baseline_slot_counts.get(&3), Some(&1));
+    }
+
+    #[test]
+    fn replan_claim_is_off_without_the_flag_or_without_new_requests() {
+        let (state, profile_id) = replan_fixture();
+        let plain = claim_with_replan(&state, &profile_id, None);
+        assert!(plain.replanned.is_empty());
+        assert_eq!(plain.snapshot.get_profile_error_stats(&profile_id).count, 5);
+
+        // The queue is now empty: replanning alone is never worth a solve.
+        let empty = claim_with_replan(&state, &profile_id, Some(ReplanClaim { max_requests: 0 }));
+        assert!(empty.requests.is_empty());
+        assert!(empty.replanned.is_empty());
+    }
+
+    #[test]
+    fn replacing_an_assignment_is_allowed_only_while_it_is_still_in_the_future() {
+        let profile_id = QosProfileId::parse("replan-profile").unwrap();
+        let flavours = [Flavour {
+            name: "Accurate".to_string(),
+            error: 0.0,
+            duration: 10.0,
+        }];
+        let pending = {
+            let mut request = Request::new(12, 0, 6);
+            request.qos_profile_id = profile_id.clone();
+            [request]
+        };
+        let proposal = SolverProposal {
+            placements: vec![ProposedPlacement::new(12, 5, "Accurate".to_string())],
+        };
+        let commit = |state: &SharedState, current_slot: i32| {
+            state.materialize_and_commit_proposal(
+                &proposal,
+                &pending,
+                &profile_id,
+                current_slot,
+                &flavours,
+                &[100.0; 8],
+                &[],
+                1.0,
+            )
+        };
+
+        // Slot 3 is the current slot: the dispatcher may already have sent it.
+        let (state, _) = replan_fixture();
+        state.set_current_slot(4);
+        state.add_assignments(vec![make_profiled_assignment(12, 3, 3.0, "replan-profile")]);
+        let error = commit(&state, 4).unwrap_err();
+        assert!(error.contains("can no longer be replanned"));
+        assert_eq!(state.get_assignment(12).unwrap().scheduled_slot, 3);
+
+        // Still in the future: replaced in place, counted once.
+        let (state, _) = replan_fixture();
+        commit(&state, 2).unwrap();
+        assert_eq!(state.get_assignment(12).unwrap().scheduled_slot, 5);
+        assert_eq!(state.get_profile_error_stats(&profile_id).count, 5);
+    }
+
     #[test]
     fn solver_snapshot_scope_clamps_future_arrivals_to_the_planning_horizon() {
         let profile_id = QosProfileId::parse("horizon-profile").unwrap();
@@ -2151,7 +2465,7 @@ mod tests {
             past_decay_slots: 2,
         };
 
-        let scope = solver_snapshot_scope(&profile_id, &requests, 22, 24, &error_window);
+        let scope = solver_snapshot_scope(&profile_id, &requests, &[], 22, 24, &error_window);
 
         assert_eq!(scope.profile_id, profile_id);
         assert_eq!(scope.current_slot, 22);

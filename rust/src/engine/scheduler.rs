@@ -26,7 +26,7 @@ use crate::engine::solver::{
 };
 use crate::engine::solver_algorithms::{DpAlgorithmConfig, register_all_solvers};
 use crate::metrics_logger::MetricsLogger;
-use crate::shared_state::{ClaimedRequestBatch, SharedState, SolverSnapshot};
+use crate::shared_state::{ClaimedRequestBatch, ReplanClaim, SharedState, SolverSnapshot};
 use crate::types::{Assignment, Request};
 
 mod error_history;
@@ -141,6 +141,11 @@ enum BatchWorkerOutcome {
 pub trait AssignmentCommitObserver: Send + Sync {
     /// Called once per successfully committed batch, after solver feedback and
     /// the unique batch sequence are known.
+    ///
+    /// With replanning enabled, `assignments` also contains the requests whose
+    /// earlier assignment this batch replaced. An observer that keys its
+    /// context by request ID sees them a second time and should treat that as
+    /// an update of the latest placement.
     fn assignments_committed(
         &self,
         current_slot: i32,
@@ -372,6 +377,11 @@ impl BatchScheduler {
         allow_same_profile_parallelism: bool,
         assignment_commit_observer: Option<Arc<dyn AssignmentCommitObserver>>,
     ) -> Self {
+        // Replanning is unsafe with concurrent workers or an unproven solver;
+        // refuse a misconfigured scheduler instead of running it silently.
+        cfg.solver
+            .validate_replan()
+            .unwrap_or_else(|error| panic!("invalid replanning configuration: {error}"));
         // Offline schedulers have no REST AppState to initialize the runtime
         // policy. For the live service this is idempotent with AppState::new.
         shared_state.initialize_capacity_tiers(cfg.capacity_tiers.clone());
@@ -871,11 +881,15 @@ fn claim_next_profile_batch(
         future_slots: cfg.error_window_future,
         past_decay_slots: cfg.error_window_past_decay_slots,
     };
+    let replan = cfg.solver.replan_future_assignments.then_some(ReplanClaim {
+        max_requests: cfg.solver.replan_max_requests,
+    });
     let claimed = match shared_state.claim_pending_requests_for_profile_with_snapshot(
         &profile_id,
         pending_count.min(cfg.solver.batch_size),
         cfg.total_slots,
         &default_error_window,
+        replan,
     ) {
         Ok(claimed) => claimed,
         Err(error) => {
@@ -1004,6 +1018,7 @@ fn batch_worker_loop(
         let outcome = batch_worker_entry(
             slot,
             claimed.requests,
+            claimed.replanned,
             claimed.snapshot,
             &shared_state,
             &cfg,
@@ -1108,9 +1123,16 @@ fn get_runtime(
 
 /// Solve and commit one already-claimed, single-profile batch using its claim-time snapshot.
 /// Requires that pending requests share the same QoS profile.
+///
+/// `pending` are newly queued requests; `replanned` are already-assigned,
+/// not-yet-due requests of the same profile that the snapshot has released
+/// (empty unless replanning is enabled). Both are solved together as one
+/// batch, but only `pending` goes back to the queue on failure: the replanned
+/// requests keep their live assignments until a commit replaces them.
 fn batch_worker_entry(
     slot: i32,
     pending: Vec<Request>,
+    replanned: Vec<Request>,
     snapshot: SolverSnapshot,
     shared_state: &SharedState,
     cfg: &Config,
@@ -1163,6 +1185,14 @@ fn batch_worker_entry(
     };
     assignment.capacity_tiers = capacity_tiers;
 
+    // The solver sees one batch: the new requests followed by the replanned
+    // ones. Without replanning this just borrows `pending`.
+    let solver_requests: std::borrow::Cow<'_, [Request]> = if replanned.is_empty() {
+        std::borrow::Cow::Borrowed(pending.as_slice())
+    } else {
+        std::borrow::Cow::Owned(pending.iter().chain(&replanned).cloned().collect())
+    };
+    let replanned_ids: HashSet<u64> = replanned.iter().map(|request| request.id).collect();
     let total_slots = match usize::try_from(cfg.total_slots) {
         Ok(total_slots) => total_slots,
         Err(error) => {
@@ -1174,7 +1204,7 @@ fn batch_worker_entry(
 
     let solve_input = match build_solve_input_from_snapshot(
         slot,
-        &pending,
+        &solver_requests,
         &snapshot,
         &assignment,
         carbon_forecast,
@@ -1241,7 +1271,7 @@ fn batch_worker_entry(
     // against the live global occupancy, not the solver's estimated prices.
     let committed = match shared_state.materialize_and_commit_proposal(
         &pending_proposal.proposal,
-        &pending,
+        &solver_requests,
         &profile_id,
         slot,
         assignment.flavours,
@@ -1279,9 +1309,17 @@ fn batch_worker_entry(
     };
 
     // The commit adapter rejects incomplete proposals, so every returned
-    // assignment represents one newly claimed request.
-    let assigned_count = committed.len();
-    let total_cost: f64 = committed.iter().map(|a| a.carbon_cost).sum();
+    // assignment is either a newly claimed request or a replanned one.
+    // Counters, cost and metrics rows describe only the new requests: a
+    // replanned request was already counted when it was first scheduled, and
+    // its final placement is what the shared state (and nshift's settled
+    // report) hold.
+    let new_assignments: Vec<&Assignment> = committed
+        .iter()
+        .filter(|assignment| !replanned_ids.contains(&assignment.request_id))
+        .collect();
+    let assigned_count = new_assignments.len();
+    let total_cost: f64 = new_assignments.iter().map(|a| a.carbon_cost).sum();
 
     let window_start = (slot - assignment.error_window_past).max(0);
     let window_end = (slot + assignment.error_window_future).min(assignment.total_slots - 1);
@@ -1337,11 +1375,12 @@ fn batch_worker_entry(
 
     if cfg.logging.verbose {
         let avg_error: f64 =
-            committed.iter().map(|a| a.error).sum::<f64>() / committed.len() as f64;
+            new_assignments.iter().map(|a| a.error).sum::<f64>() / new_assignments.len() as f64;
         println!(
-            "[Scheduler] ✓ Scheduled {} new requests \
+            "[Scheduler] ✓ Scheduled {} new requests, replanned {} \
                          (cost={total_cost:.2}, error={avg_error:.2}%, solver={elapsed_ms:.2}ms)",
-            assigned_count
+            assigned_count,
+            replanned_ids.len()
         );
     }
 
@@ -1351,8 +1390,9 @@ fn batch_worker_entry(
         // assignments.  The old code fetched get_current_assignments() here
         // (all-time O(N) entries) and iterated every batch, producing
         // O(N²) total rows and memory pressure.
+        let new_rows: Vec<Assignment> = new_assignments.iter().map(|a| (*a).clone()).collect();
         let assignment_rows =
-            build_assignment_rows(&committed, slot, &fallback_request_ids, &late_request_ids);
+            build_assignment_rows(&new_rows, slot, &fallback_request_ids, &late_request_ids);
         let real_avg = shared_state
             .get_profile_window_error_stats(
                 &profile_id,
@@ -1370,7 +1410,11 @@ fn batch_worker_entry(
         run_row.insert("solver_mode".into(), solver_mode);
         run_row.insert(
             "fallback_assigned_count".into(),
-            fallback_request_ids.len().to_string(),
+            fallback_request_ids
+                .iter()
+                .filter(|id| !replanned_ids.contains(id))
+                .count()
+                .to_string(),
         );
         run_row.insert("solver_elapsed_ms".into(), elapsed_ms.to_string());
         run_row.insert("total_carbon_cost".into(), total_cost.to_string());

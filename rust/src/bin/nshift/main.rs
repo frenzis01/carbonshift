@@ -43,7 +43,11 @@
 //!
 //! **Key runner fields:**
 //! - `online_strategies`: online strategies to run through the scheduler pipeline, e.g.
-//!   `["bandit", "ant_colony", "singleton_best", "hazard", "2f", "random_slotflav", "random_flav"]`.
+//!   `["bandit", "ant_colony", "singleton_best", "hazard", "2f", "2f_replan", "random_slotflav", "random_flav"]`.
+//!   `2f_replan` is `2f` that also re-solves every not-yet-due assignment of the profile with
+//!   each new batch. It forces a single solver worker (the scheduler refuses anything else),
+//!   and `replan_max_requests` (default 0 = unlimited) caps how many assignments one batch may
+//!   replan, soonest-scheduled first.
 //!   Independent of the DP phase:
 //!   set the top-level `batch_sizes` to
 //!   `[]` to skip DP entirely and only run online strategies.
@@ -144,6 +148,9 @@ struct BenchmarkConfig {
     batch_timeout_secs: f64,
     /// Overrides `Config::max_batch_solver_parallelism` when present; `None` keeps the default.
     max_batch_solver_parallelism: Option<usize>,
+    /// Cap on how many already-assigned requests the `2f_replan` policy may
+    /// re-solve with each batch, soonest-scheduled first (0 = no cap).
+    replan_max_requests: usize,
     /// Simulation-only ACO search defaults, capped per batch before registry creation.
     aco_n_ants: usize,
     aco_n_iterations: usize,
@@ -246,6 +253,17 @@ fn load_benchmark_config(config_path: &Path) -> BenchmarkConfig {
         .and_then(|x| x.as_u64())
         .map(|x| x as usize);
 
+    let replan_max_requests = runner
+        .get("replan_max_requests")
+        .map(|x| {
+            usize::try_from(
+                x.as_u64()
+                    .expect("runner.replan_max_requests must be a non-negative integer"),
+            )
+            .expect("runner.replan_max_requests exceeds usize")
+        })
+        .unwrap_or(0);
+
     let aco_n_ants = runner
         .get("aco_n_ants")
         .map(|x| {
@@ -293,6 +311,7 @@ fn load_benchmark_config(config_path: &Path) -> BenchmarkConfig {
         online_batch_sizes,
         batch_timeout_secs,
         max_batch_solver_parallelism,
+        replan_max_requests,
         aco_n_ants,
         aco_n_iterations,
         baseline_total_carbon_cost,
@@ -355,6 +374,10 @@ fn recompute_carbon_costs(
 
 // ─── strategy sweep helpers ──────────────────────────────────────────────────
 
+/// Online policy name for 2F with replanning of not-yet-due assignments. It
+/// runs the ordinary `2f` engine; only the scheduler configuration differs.
+const REPLAN_STRATEGY: &str = "2f_replan";
+
 /// These algorithms choose each request's placement sequentially, but can
 /// amortize scheduler setup by receiving several requests in one solve.
 fn supports_online_batch_size_sweep(strategy: &str) -> bool {
@@ -364,6 +387,7 @@ fn supports_online_batch_size_sweep(strategy: &str) -> bool {
         "hazard",
         "singleton_best",
         "2f",
+        REPLAN_STRATEGY,
         "random_slotflav",
         "random_flav",
     ]
@@ -371,8 +395,13 @@ fn supports_online_batch_size_sweep(strategy: &str) -> bool {
     .any(|supported| strategy.eq_ignore_ascii_case(supported))
 }
 
+fn is_replan_strategy(strategy: &str) -> bool {
+    strategy.trim().eq_ignore_ascii_case(REPLAN_STRATEGY)
+}
+
 fn canonical_online_engine_name(strategy: &str) -> Result<String, SolverError> {
     match strategy.trim().to_ascii_lowercase().as_str() {
+        REPLAN_STRATEGY => Ok("2f".to_owned()),
         "random_slotflav" => Ok("random_slot".to_owned()),
         "random_flav" => Ok("arrival_slot".to_owned()),
         "random_slot" | "arrival_slot" => Err(SolverError::Algorithm(format!(
@@ -613,6 +642,24 @@ fn main() {
 
             let mut online_base_cfg = base_cfg.clone();
             online_base_cfg.solver.solver_strategy = engine_name.clone();
+            if is_replan_strategy(strategy) {
+                if online_base_cfg.solver.max_batch_solver_parallelism != 1 {
+                    println!(
+                        "[Info] online strategy '{strategy}' needs a single solver worker; \
+                         overriding max_batch_solver_parallelism={} with 1.",
+                        online_base_cfg.solver.max_batch_solver_parallelism
+                    );
+                    online_base_cfg.solver.max_batch_solver_parallelism = 1;
+                }
+                online_base_cfg.solver.replan_future_assignments = true;
+                online_base_cfg.solver.replan_max_requests = bcfg.replan_max_requests;
+                online_base_cfg
+                    .solver
+                    .validate_replan()
+                    .unwrap_or_else(|error| {
+                        panic!("Invalid online strategy '{strategy}': {error}")
+                    });
+            }
 
             let (mut summary, per_ts) = run_single_n(
                 &scenario,

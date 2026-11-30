@@ -300,6 +300,18 @@ fn renamed_online_random_policies_map_to_their_engine_modes_and_reject_old_names
 }
 
 #[test]
+fn replan_policy_runs_the_2f_engine_with_batch_size_sweeps() {
+    assert_eq!(canonical_online_engine_name("2f_replan").unwrap(), "2f");
+    assert!(is_replan_strategy("2f_replan"));
+    assert!(!is_replan_strategy("2f"));
+    let configured = [200, 1000];
+    assert_eq!(
+        online_batch_sizes_for_strategy("2f_replan", &configured),
+        configured.to_vec()
+    );
+}
+
+#[test]
 fn random_flavour_probabilities_match_threshold_with_nearest_uniform_mix() {
     let probabilities = carbonshift_rs::random_selection::closest_to_uniform_flavour_probabilities(
         &[0.0, 5.0, 10.0],

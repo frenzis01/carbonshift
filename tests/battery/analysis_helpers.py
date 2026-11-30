@@ -805,8 +805,55 @@ def plot_policy_saving_by_threshold(
     return fig
 
 
+def average_repeated_runs(
+    data: pd.DataFrame,
+    group_columns: list[str],
+) -> pd.DataFrame:
+    """Average numeric metrics across repeats while retaining integer fields."""
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("data must be a pandas DataFrame")
+    if not group_columns:
+        raise ValueError("group_columns must contain at least one column")
+    if len(group_columns) != len(set(group_columns)):
+        raise ValueError("group_columns must not contain duplicates")
+
+    missing_columns = [column for column in group_columns if column not in data.columns]
+    if missing_columns:
+        raise ValueError(f"Dataframe is missing grouping columns: {missing_columns}")
+
+    numeric_columns = data.select_dtypes(include="number").columns.drop(
+        group_columns, errors="ignore"
+    )
+    aggregations = {
+        column: (
+            "first"
+            if pd.api.types.is_integer_dtype(data[column].dtype)
+            else "mean"
+        )
+        for column in numeric_columns
+    }
+    if "path" in data.columns and "path" not in group_columns:
+        aggregations["path"] = "first"
+
+    if not aggregations:
+        return (
+            data.loc[:, group_columns]
+            .drop_duplicates()
+            .sort_values(group_columns, kind="stable")
+            .reset_index(drop=True)
+        )
+
+    return data.groupby(
+        group_columns,
+        as_index=False,
+        sort=True,
+        dropna=False,
+    ).agg(aggregations)
+
+
 __all__ = [
     "analyze_error_threshold_runs",
+    "average_repeated_runs",
     "compare_metrics_wide",
     "comparison_metric_sources",
     "configure_scenario_display",

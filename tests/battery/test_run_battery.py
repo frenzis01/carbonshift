@@ -92,6 +92,82 @@ def test_carbon_saving_formatter_reports_amount_and_percentage():
     assert rb._format_carbon_saving(result_row) == "500.000 gCO2 (50.0%)"
 
 
+def test_online_2f_policy_name_is_unprefixed_and_remains_in_online_summary(tmp_path, monkeypatch):
+    output_dir = tmp_path / "run"
+    summary_dir = output_dir / "rust_online" / "online_2f"
+    summary_dir.mkdir(parents=True)
+    with (summary_dir / "summary_by_n.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=["batch_size", "carbon_cost"])
+        writer.writeheader()
+        writer.writerow({"batch_size": 8, "carbon_cost": 50.0})
+
+    monkeypatch.setattr(rb, "_write_rust_config", lambda *args, **kwargs: tmp_path / "config.json")
+    monkeypatch.setattr(rb, "_run_rust_binary", lambda *args: None)
+    rows, timings = rb._run_online_phase(
+        scenario_path=tmp_path / "scenario.json",
+        scenario_id="scenario_a",
+        online_strategies=["2f"],
+        output_dir=output_dir,
+        rust_binary=tmp_path / "nshift",
+        baseline_cost=100.0,
+    )
+
+    assert rows[0]["strategy"] == "2f"
+    assert timings[0]["strategy"] == "2f"
+    assert rb._row_label(rows[0]) == "2f (N=8)"
+
+    section = rb._build_top3_section(rows, timings)
+    online_section = section.split("**Online alternative strategies — top 3 by carbon cost**", 1)[1]
+    dp_section = section.split("**DP scheduling runs — top 3 by carbon cost**", 1)[1].split(
+        "**Online alternative strategies — top 3 by carbon cost**", 1
+    )[0]
+    assert "2f (N=8)" in online_section
+    assert "2f (N=8)" not in dp_section
+
+
+def test_2f_replan_policy_is_labelled_like_2f_and_forwards_its_cap(tmp_path, monkeypatch):
+    output_dir = tmp_path / "run"
+    summary_dir = output_dir / "rust_online" / "online_2f_replan"
+    summary_dir.mkdir(parents=True)
+    with (summary_dir / "summary_by_n.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=["batch_size", "carbon_cost"])
+        writer.writeheader()
+        writer.writerow({"batch_size": 8, "carbon_cost": 50.0})
+
+    captured = {}
+
+    def fake_write_config(*args, **kwargs):
+        captured.update(kwargs)
+        return tmp_path / "config.json"
+
+    monkeypatch.setattr(rb, "_write_rust_config", fake_write_config)
+    monkeypatch.setattr(rb, "_run_rust_binary", lambda *args: None)
+    rows, _ = rb._run_online_phase(
+        scenario_path=tmp_path / "scenario.json",
+        scenario_id="scenario_a",
+        online_strategies=["2f_replan"],
+        output_dir=output_dir,
+        rust_binary=tmp_path / "nshift",
+        baseline_cost=100.0,
+        replan_max_requests=30000,
+    )
+
+    assert rows[0]["strategy"] == "2f_replan"
+    assert rb._row_label(rows[0]) == "2f_replan (N=8)"
+    assert captured["replan_max_requests"] == 30000
+
+
+def test_replan_cap_reaches_the_nshift_runner_config(tmp_path):
+    config_path = rb._write_rust_config(
+        tmp_path / "scenario.json", [], tmp_path / "output", False, replan_max_requests=123
+    )
+    try:
+        runner = json.loads(config_path.read_text())["runner"]
+    finally:
+        config_path.unlink(missing_ok=True)
+    assert runner["replan_max_requests"] == 123
+
+
 def test_output_schema_guard_accepts_only_the_declared_version(tmp_path):
     manifest_path = tmp_path / "output_schema.json"
     manifest_path.write_text(
@@ -658,6 +734,7 @@ def test_row_label_online_strategy():
 def test_row_label_offline_strategy():
     row = {"strategy": "offline_singleton_best", "batch_size": 0}
     assert rb._row_label(row) == "offline_singleton_best"
+    assert rb._row_label({"strategy": "offline_2f", "batch_size": 0}) == "offline_2f"
     accurate_row = {
         "strategy": "offline_singleton_best_accurate",
         "batch_size": 0,

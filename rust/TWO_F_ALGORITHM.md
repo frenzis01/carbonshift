@@ -96,8 +96,33 @@ Request-by-request solvers overshoot only negligibly, so they are left as they w
 * With many flavours the Stage-2 work grows like `N^(M−2)`.
   Three flavours is the fast case.
 
+## Replanning (`2f_replan`)
+
+Plain 2F never revisits a committed batch.
+That is cheap, but it means early batches spend slot positions and error budget that later requests would have used better.
+`2f_replan` lets each new batch also re-solve the profile's **not-yet-due** assignments (scheduled strictly after the current slot).
+They are solved together with the new requests as one bigger batch, with exactly the same three stages.
+Because the batch is simply larger, the optimality statement does not change: stages 2 and 3 are optimal for the slots that stage 1 picks, and stage 1 is still the greedy placement.
+
+How it fits the propose → commit → discard workflow:
+
+1. **Claim.** One lock claims the new requests and selects the replannable assignments.
+   They are removed from the claim *snapshot* only (their capacity positions and error contribution become free), never from the live state.
+2. **Solve.** The solver sees the new and replanned requests as one batch.
+3. **Commit.** The commit replaces the old assignments atomically. It rejects the whole proposal if a replaced assignment has meanwhile become due, because the dispatcher may already have sent it. The new requests then go back to the queue as for any other failed commit.
+4. **Discard.** Nothing was changed before the commit, so a failed solve needs no rollback.
+
+Rules and limits:
+
+* Requires `solver_strategy == "2f"` and `max_batch_solver_parallelism == 1`. A second worker could replan the same assignments. `SolverConfig::validate_replan` checks this and the scheduler constructor refuses to start otherwise; nshift forces one worker for the `2f_replan` policy.
+* `replan_max_requests` caps how many already-assigned requests one batch replans, soonest-scheduled first; the rest stay fixed as occupancy. `0` (default) means no cap.
+* Replanning only happens together with new requests; it never triggers a solve on its own.
+* Scheduler counters, the metrics log and the batch-size statistics describe only the *new* requests of each batch. The final placement of a replanned request is what the shared state (and nshift's settled report) hold.
+* Stage 1 is greedy, so replanning is not guaranteed to be better on every instance.
+* A slot returned to a client at submit time is provisional until the request is due.
+
 ## Online and offline in nshift
 
 For nshift, `additional_strategies` accepts `offline_2f` (or `2f`, which is normalized to the offline mode).
-`online_strategies` uses `2f`, and the online runner's batch-size sweep applies to it.
-2F has no tunable settings.
+`online_strategies` uses `2f` or `2f_replan`, and the online runner's batch-size sweep applies to both.
+Plain 2F has no tunable settings; `2f_replan` reads the runner field `replan_max_requests`.

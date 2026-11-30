@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict
@@ -50,6 +51,16 @@ def require_output_schema(
     )
 
 
+def _has_supported_output_schema(path: Path) -> bool:
+    """Return whether an assignment result has a readable supported manifest."""
+    try:
+        require_output_schema(path, schema_name="carbonshift.nshift")
+    except (FileNotFoundError, ValueError) as error:
+        logging.warning("Skipping incomplete assignment output at %s: %s", path, error)
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class AssignmentRun:
     """Describe one assignment result set, regardless of its on-disk layout."""
@@ -86,16 +97,19 @@ def discover_assignment_runs(
                 "rust_baseline",
                 "rust_offline",
             }:
-                require_output_schema(assignment_dir, schema_name="carbonshift.nshift")
+                if not _has_supported_output_schema(assignment_dir):
+                    continue
                 batch_sizes_by_mode.setdefault(parent, set()).add(batch_size)
             elif parent.name.startswith("online_") and parent.parent.name == "rust_online":
-                require_output_schema(assignment_dir, schema_name="carbonshift.nshift")
+                if not _has_supported_output_schema(assignment_dir):
+                    continue
                 batch_sizes_by_online_solver.setdefault(parent, set()).add(batch_size)
         elif (
             assignment_dir.name.startswith("strategy_")
             and parent.name == "rust_offline"
         ):
-            require_output_schema(assignment_dir, schema_name="carbonshift.nshift")
+            if not _has_supported_output_schema(assignment_dir):
+                continue
             offline_dirs.add(assignment_dir)
 
     runs = []
@@ -122,7 +136,11 @@ def discover_assignment_runs(
                 scenario_dir=scenario_dir,
                 run_folder_id=relative_parts[0] if len(relative_parts) > 1 else None,
                 run_type="online",
-                mode_label=solver_dir.name,
+                mode_label=(
+                    solver_dir.name.removeprefix("online_")
+                    if solver_dir.name in ("online_2f", "online_2f_replan")
+                    else solver_dir.name
+                ),
                 batch_sizes=tuple(sorted(batch_sizes)),
             )
         )

@@ -202,3 +202,35 @@ def test_load_run_adds_per_scenario_error_thresholds(tmp_path):
     result = save_results.load_run(run_dir)
 
     assert result["Thresh"].tolist() == [0.5, 4.0]
+
+
+def test_load_run_resolves_unprefixed_online_2f_policy_path(tmp_path):
+    run_dir = tmp_path / "T42_online_2f"
+    run_dir.mkdir()
+    (run_dir / "output_schema.json").write_text(
+        json.dumps(
+            {
+                "schema_version": save_results.OUTPUT_SCHEMA_VERSION,
+                "schema_name": "carbonshift.battery-run",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_dir / "battery_config.json").write_text(
+        json.dumps(
+            {"scenarios": [{"id": "scenario_a", "max_error_threshold": 4.0}]}
+        ),
+        encoding="utf-8",
+    )
+    _write_csv(
+        run_dir / "battery_results_T42_online_2f.csv",
+        ["scenario_id", "batch_size", "strategy"],
+        [{"scenario_id": "scenario_a", "batch_size": 8, "strategy": "2f"}],
+    )
+
+    result = save_results.load_run(run_dir)
+
+    assert result["strategy"].tolist() == ["2f"]
+    assert result["path"].tolist() == [
+        "T42_online_2f/scenario_a/rust_online/online_2f"
+    ]

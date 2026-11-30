@@ -51,11 +51,17 @@ impl AssignmentCommitObserver for PendingPerRequestContexts {
         let mut contexts = self.by_request_id.lock().unwrap();
         for assignment in assignments {
             // Recommit replaces the context too: the final report must describe
-            // the latest committed placement, not an earlier proposal.
+            // the latest committed placement, not an earlier proposal. The one
+            // exception is `included_in_batch_slot`: a replanned request was
+            // first batched earlier, and queue wait measures that first wait,
+            // not the time until a later replan.
+            let included_in_batch_slot = contexts
+                .get(&assignment.request_id)
+                .map_or(current_slot, |earlier| earlier.included_in_batch_slot);
             contexts.insert(
                 assignment.request_id,
                 PendingPerRequestContext {
-                    included_in_batch_slot: current_slot,
+                    included_in_batch_slot,
                     batch_sequence,
                     assignment_solver_status: solver_status.to_owned(),
                     fallback_assigned: fallback_request_ids.contains(&assignment.request_id),
@@ -778,6 +784,28 @@ mod tests {
             late_assigned: false,
             lateness_slots: 0,
         }
+    }
+
+    #[test]
+    fn recommit_keeps_the_first_batch_slot_but_takes_the_latest_batch_context() {
+        let context = PendingPerRequestContexts::default();
+        let assignments = vec![test_assignment(1, 10.0, 1.0)];
+        context.assignments_committed(3, 1, "ok", &HashSet::new(), &HashSet::new(), &assignments);
+
+        // A later batch replans the same request.
+        context.assignments_committed(
+            5,
+            2,
+            "ok",
+            &HashSet::from([1]),
+            &HashSet::new(),
+            &assignments,
+        );
+
+        let kept = context.get(1).unwrap();
+        assert_eq!(kept.included_in_batch_slot, 3);
+        assert_eq!(kept.batch_sequence, 2);
+        assert!(kept.fallback_assigned);
     }
 
     #[test]

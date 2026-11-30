@@ -6,7 +6,10 @@ Each phase of the Rust battery harness (see run_battery.py's module docstring)
 is sensitive to a different subset of runtime knobs:
 
   - Every online strategy is sensitive to `max_batch_solver_parallelism`.
-  - The `online` phase is the joint-batch ACO and 2F sweep.
+  - The `2f` and `aco` phases separately sweep the joint-batch 2F and ACO
+    strategies. The `2f` phase also runs `2f_replan` (2F that re-solves
+    not-yet-due assignments with every batch; it always uses one worker and
+    honours `REPLAN_MAX_REQUESTS`).
   - The `per_request` phase keeps Bandit, singleton-best, Hazard, and the two
     random-reference policies grouped by their request-level decision policy,
     while sweeping their batch size.
@@ -50,7 +53,7 @@ are left untouched.
 
 Usage (from the repository root):
     python tests/battery/multiple_runs.py
-    python tests/battery/multiple_runs.py --phase dp online offline   # subset
+    python tests/battery/multiple_runs.py --phase dp 2f aco offline   # subset
 """
 from __future__ import annotations
 
@@ -107,15 +110,28 @@ DP_CONTENT: Dict[str, Any] = {
     "additional_strategies": [],
 }
 
-BATCH_ONLINE_CONTENT: Dict[str, Any] = {
+BATCH_2F_CONTENT: Dict[str, Any] = {
     "batch_sizes": [],
     "online_strategies": [
-        # "ant_colony",
-        "2f"
+        "2f",
+        # 2f with replanning of not-yet-due assignments: one solver worker,
+        # capped by REPLAN_MAX_REQUESTS below.
+        "2f_replan",
         ],
-    "online_batch_sizes": [8,200,500,1000,5000],
+    "online_batch_sizes": [200,],
     "additional_strategies": [],
 }
+
+
+BATCH_ACO_CONTENT: Dict[str, Any] = {
+    "batch_sizes": [],
+    "online_strategies": [
+        "ant_colony",
+        ],
+    "online_batch_sizes": [1,8,50,100,200,1000,5000],
+    "additional_strategies": [],
+}
+
 
 PER_REQUEST_ONLINE_CONTENT: Dict[str, Any] = {
     "batch_sizes": [],
@@ -134,7 +150,7 @@ OFFLINE_CONTENT: Dict[str, Any] = {
     "batch_sizes": [],
     "online_strategies": [],
     "additional_strategies": [
-        "offline_singleton_best",
+        # "offline_singleton_best",
         "offline_2f",
         # "offline_singleton_best_accurate",
         # "offline_random_slotflav",
@@ -163,14 +179,15 @@ _SCENARIO_WAVE_SUFFIX = re.compile(
 # available solver choices for a test run.
 FLAVOURS: List[Dict[str, Any]] = [
     {"name": "Accurate", "error": 0.0, "duration_sec": 60.0},
-    {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
-    {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
+    # {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
+    # {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
 ]
 
 # TODO: better assess
 APPEND_SUFFIX_TO_SCENARIOS = True
 
-BATTERY_ID_PREFIX = "T08"
+REPEATED_RUNS = 3
+BATTERY_ID_PREFIX = "T51"
 
 # Select which supported scenario pattern(s) the default sweep runs.
 INPUT_PATTERNS = ("sinusoidal",)
@@ -180,7 +197,7 @@ CARBON_PATTERNS = ("sinusoidal",)
 # "in-phase"
 # "phase_opposition"
 # "phase-shifted"
-CARBON_REQUEST_ALIGNMENT = "in-phase"
+CARBON_REQUEST_ALIGNMENT = "phase-opposition"
 # Used only for phase-shifted; 0.25 is halfway from alignment to opposition.
 CARBON_PHASE_SHIFT_FRACTION = 0.25
 REQUEST_PATTERN_START = "low"
@@ -198,9 +215,19 @@ _PARALLELISM_X_THRESHOLD = [
     for threshold in (4.0,)
 ]
 
+# Cap on how many already-assigned requests the "2f_replan" policy re-solves
+# with each batch, soonest-scheduled first. 0 = no cap; set a high value
+# (e.g. 30000) to bound the size of each solve.
+REPLAN_MAX_REQUESTS = 0
+_2F_KNOBS = [
+    {**knobs, "replan_max_requests": REPLAN_MAX_REQUESTS}
+    for knobs in _PARALLELISM_X_THRESHOLD
+]
+
 PHASES: Dict[str, PhaseGrid] = {
     "dp": PhaseGrid("dp", DP_CONTENT, _PARALLELISM_X_THRESHOLD),
-    "online": PhaseGrid("online", BATCH_ONLINE_CONTENT, _PARALLELISM_X_THRESHOLD),
+    "2f": PhaseGrid("2f", BATCH_2F_CONTENT, _2F_KNOBS),
+    "aco": PhaseGrid("aco", BATCH_ACO_CONTENT, _PARALLELISM_X_THRESHOLD),
     "per_request": PhaseGrid(
         "per_request", PER_REQUEST_ONLINE_CONTENT, _PARALLELISM_X_THRESHOLD
     ),
@@ -214,7 +241,7 @@ PHASES: Dict[str, PhaseGrid] = {
 }
 
 # Which phases to run when `--phase` is not given.
-DEFAULT_PHASES = ["dp", "online", "per_request", "offline"]
+DEFAULT_PHASES = ["dp", "2f", "aco", "per_request", "offline"]
 
 
 def load_config(path: Path) -> Dict[str, Any]:
@@ -505,6 +532,10 @@ def main(argv: List[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if REPEATED_RUNS < 1:
+        print("REPEATED_RUNS must be at least 1.", file=sys.stderr)
+        return 1
+
     if not CONFIG_PATH.exists():
         print(f"Configuration file not found: {CONFIG_PATH}", file=sys.stderr)
         return 1
@@ -512,18 +543,25 @@ def main(argv: List[str] | None = None) -> int:
     base_cfg = load_config(CONFIG_PATH)
     overall_status = 0
     try:
-        for input_pattern in INPUT_PATTERNS:
-            for carbon_pattern in CARBON_PATTERNS:
-                for phase_name in args.phase:
-                    status = run_phase(
-                        base_cfg,
-                        PHASES[phase_name],
-                        args.battery_id_prefix,
-                        input_pattern,
-                        carbon_pattern,
-                    )
-                    if status != 0:
-                        overall_status = status
+        for repetition in range(1, REPEATED_RUNS + 1):
+            repetition_prefix = f"{args.battery_id_prefix}_rep{repetition:02d}"
+            print(
+                f"\nStarting repetition {repetition}/{REPEATED_RUNS} "
+                f"(battery ID prefix: {repetition_prefix})",
+                flush=True,
+            )
+            for input_pattern in INPUT_PATTERNS:
+                for carbon_pattern in CARBON_PATTERNS:
+                    for phase_name in args.phase:
+                        status = run_phase(
+                            base_cfg,
+                            PHASES[phase_name],
+                            repetition_prefix,
+                            input_pattern,
+                            carbon_pattern,
+                        )
+                        if status != 0:
+                            overall_status = status
     except KeyboardInterrupt:
         print(
             "\nInterrupted by user. The active child process was stopped, "
@@ -542,7 +580,8 @@ def main(argv: List[str] | None = None) -> int:
     print(
         f"All requested input patterns ({', '.join(INPUT_PATTERNS)}), carbon "
         f"patterns ({', '.join(CARBON_PATTERNS)}), and phases "
-        f"({', '.join(args.phase)}) completed."
+        f"({', '.join(args.phase)}) completed for {REPEATED_RUNS} "
+        f"repetition(s)."
     )
     print("=" * 70)
     return overall_status

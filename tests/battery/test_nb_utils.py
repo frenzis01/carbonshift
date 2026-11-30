@@ -50,3 +50,33 @@ def test_discover_assignment_runs_includes_online_per_request_results(tmp_path: 
     assert by_type["offline"].assignment_dir == (
         scenario_dir / "rust_offline" / "strategy_random_flav"
     )
+
+
+def test_discover_assignment_runs_labels_online_2f_without_online_prefix(tmp_path: Path):
+    scenario_dir = tmp_path / "results" / "T42_online_2f" / "scenario_a"
+    _write_assignment(
+        scenario_dir / "rust_online" / "online_2f" / "N8"
+    )
+
+    runs = discover_assignment_runs(tmp_path / "results")
+
+    assert len(runs) == 1
+    assert runs[0].run_type == "online"
+    assert runs[0].mode_label == "2f"
+
+
+def test_discover_assignment_runs_skips_bad_manifest_and_warns(tmp_path: Path, caplog):
+    scenario_dir = tmp_path / "results" / "T42_mixed" / "scenario_a"
+    valid_dir = scenario_dir / "rust_online" / "online_2f" / "N8"
+    invalid_dir = scenario_dir / "rust_online" / "online_2f" / "N5000"
+    _write_assignment(valid_dir)
+    _write_assignment(invalid_dir)
+    (invalid_dir / "output_schema.json").write_text("", encoding="utf-8")
+
+    runs = discover_assignment_runs(tmp_path / "results")
+
+    assert len(runs) == 1
+    assert runs[0].assignment_dir == valid_dir.parent
+    assert runs[0].batch_sizes == (8,)
+    assert "Skipping incomplete assignment output" in caplog.text
+    assert str(invalid_dir) in caplog.text

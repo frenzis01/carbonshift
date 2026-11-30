@@ -28,6 +28,7 @@ def _resolve_run_path(run_dir: Path, scenario_id: str, strategy: str) -> str:
     sc_dir = run_dir / str(scenario_id)
     candidates = [
         f"rust_{strategy}",
+        f"rust_online/online_{strategy}" if strategy in ("2f", "2f_replan") else None,
         f"rust_online/{strategy}",
         f"rust_offline/strategy_{strategy.removeprefix('offline_')}" if strategy.startswith("offline_") else None,
         "rust_online" if strategy.startswith("online_") else None,
@@ -38,6 +39,8 @@ def _resolve_run_path(run_dir: Path, scenario_id: str, strategy: str) -> str:
             return f"{run_dir.name}/{scenario_id}/{cand}"
     if strategy.startswith("online_"):
         return f"{run_dir.name}/{scenario_id}/rust_online/{strategy}"
+    elif strategy in ("2f", "2f_replan"):
+        return f"{run_dir.name}/{scenario_id}/rust_online/online_{strategy}"
     elif strategy.startswith("offline_"):
         return f"{run_dir.name}/{scenario_id}/rust_offline/strategy_{strategy.removeprefix('offline_')}"
     else:

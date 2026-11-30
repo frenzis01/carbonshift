@@ -527,6 +527,7 @@ fn scoped_snapshot_preserves_solver_inputs_for_its_capacity_and_error_ranges() {
             1,
             config.total_slots,
             &default_error_window,
+            None,
         )
         .unwrap();
     let full_snapshot = shared_state.snapshot_for_solver();
@@ -635,6 +636,7 @@ fn common_worker_reports_infeasibility_fallback_and_selected_flavour() {
             1,
             config.total_slots,
             &default_error_window,
+            None,
         )
         .unwrap();
     let registry = build_solver_registry(&config);
@@ -669,6 +671,7 @@ fn common_worker_reports_infeasibility_fallback_and_selected_flavour() {
     let outcome = batch_worker_entry(
         0,
         claimed.requests,
+        claimed.replanned,
         claimed.snapshot,
         &shared_state,
         &config,
@@ -1025,4 +1028,114 @@ fn advance_to_next_slot_is_clamped_to_horizon() {
         ),
         config.total_slots - 1
     );
+}
+
+/// Drives two batches through the real claim → solve → commit worker path with
+/// the 2F solver and returns the final slots of the first and second request.
+///
+/// Slots 2 and 3 are the cheap ones, but only the first position of a slot is
+/// cheap (10x beyond it). The first request is alone, so it takes slot 2. When
+/// the second request arrives it can only use slots 1-2: without replanning
+/// slot 2 is already taken and it falls back to the dirty slot 1; with
+/// replanning the first request moves on to slot 3 and frees slot 2.
+fn run_two_batches_with_2f(replan: bool) -> (i32, i32) {
+    let config = make_config(|config| {
+        config.solver.solver_strategy = "2f".to_owned();
+        config.solver.max_batch_solver_parallelism = 1;
+        config.solver.replan_future_assignments = replan;
+        config.flavours = vec![Flavour {
+            name: "Accurate".to_owned(),
+            error: 0.0,
+            duration: 10.0,
+        }];
+        config.capacity_tiers = vec![
+            crate::types::CapacityTier {
+                max_requests: Some(1),
+                multiplier: 1.0,
+            },
+            crate::types::CapacityTier {
+                max_requests: None,
+                multiplier: 10.0,
+            },
+        ];
+    });
+    let mut contract = (*profile(
+        "replan-test",
+        "text_generation",
+        config.flavours.clone(),
+        4.0,
+    ))
+    .clone();
+    contract.error_window.future_slots = 3;
+    let contract = Arc::new(contract);
+    let profile_id = contract.profile_id.clone();
+
+    let shared_state = SharedState::new();
+    shared_state.initialize_capacity_tiers(config.capacity_tiers.clone());
+    let registry = build_solver_registry(&config);
+    let mut forecast = flat_forecast(config.total_slots, 100.0);
+    forecast[..4].copy_from_slice(&[9.0, 9.0, 1.0, 2.0]);
+    let mutable = Arc::new(Mutex::new(SchedulerMutableState {
+        active_workers: 1,
+        active_batch_slots: BTreeMap::new(),
+        active_profiles: HashSet::new(),
+        last_infeasible: HashMap::new(),
+        last_dispatched_profile: None,
+        stats: SchedulerStats::default(),
+        solver_runtimes: HashMap::new(),
+        assignment_commit_observer: None,
+    }));
+    let window = ErrorWindowPolicy {
+        past_slots: config.error_window_past,
+        future_slots: config.error_window_future,
+        past_decay_slots: config.error_window_past_decay_slots,
+    };
+
+    for (slot, request) in [
+        (0, Request::new_for_qos_profile(1, 0, 3, contract.clone())),
+        (1, Request::new_for_qos_profile(2, 1, 2, contract.clone())),
+    ] {
+        shared_state.set_current_slot(slot);
+        shared_state.add_request(request);
+        let claimed = shared_state
+            .claim_pending_requests_for_profile_with_snapshot(
+                &profile_id,
+                1,
+                config.total_slots,
+                &window,
+                config
+                    .solver
+                    .replan_future_assignments
+                    .then_some(ReplanClaim {
+                        max_requests: config.solver.replan_max_requests,
+                    }),
+            )
+            .unwrap();
+        let outcome = batch_worker_entry(
+            slot,
+            claimed.requests,
+            claimed.replanned,
+            claimed.snapshot,
+            &shared_state,
+            &config,
+            &registry,
+            &forecast,
+            &mutable,
+            None,
+        );
+        assert!(matches!(outcome, BatchWorkerOutcome::Committed));
+    }
+
+    let slot_of = |id| shared_state.get_assignment(id).unwrap().scheduled_slot;
+    // Replanning must never duplicate or drop work, or double-count its error.
+    assert_eq!(shared_state.get_current_assignments().len(), 2);
+    assert_eq!(shared_state.get_profile_error_stats(&profile_id).count, 2);
+    assert_eq!(mutable.lock().unwrap().stats.total_scheduled, 2);
+    (slot_of(1), slot_of(2))
+}
+
+#[test]
+fn replanning_moves_an_earlier_assignment_to_free_a_cheap_position() {
+    assert_eq!(run_two_batches_with_2f(false), (2, 1));
+    assert_eq!(run_two_batches_with_2f(true), (3, 2));
 }

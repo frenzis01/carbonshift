@@ -14,9 +14,11 @@ runs the Rust solver across three independent, individually-toggleable phases:
 
   1. DP        – sweeps `batch_sizes`. Skipped entirely if the list is empty.
   2. Online    – runs `online_strategies` (e.g. "bandit", "ant_colony",
-                 "singleton_best", "hazard", "2f", "random_slotflav", "random_flav").
-                 ant_colony, bandit, hazard, singleton_best, 2f, random_slotflav, and random_flav sweep
+                 "singleton_best", "hazard", "2f", "2f_replan", "random_slotflav", "random_flav").
+                 ant_colony, bandit, hazard, singleton_best, 2f, 2f_replan, random_slotflav, and random_flav sweep
                  `online_batch_sizes` (falls back to `batch_sizes` if absent).
+                 `2f_replan` is `2f` that also re-solves every not-yet-due assignment with each
+                 new batch (single solver worker; see `replan_max_requests`).
                  Skipped if `online_strategies` is empty.
                  Independent of the DP phase/`batch_sizes` — e.g. set
                  `batch_sizes: []` to sweep online strategies without running DP.
@@ -41,12 +43,15 @@ trim_future_assignments: bool – optional; when true, extends each scenario's
                                      outcomes back to that original horizon.
 batch_sizes          : list[int]   – DP phase N values to benchmark; [] skips DP.
 online_strategies    : list[str]   – online strategies to run (e.g. "bandit", "ant_colony",
-                                     "singleton_best", "hazard", "2f", "random_slotflav", "random_flav");
+                                     "singleton_best", "hazard", "2f", "2f_replan", "random_slotflav", "random_flav");
                                      [] skips the online phase.
 online_batch_sizes   : list[int]   – N sweep for online_strategies; falls back to
                                      `batch_sizes` when omitted. ant_colony, bandit,
-                                     hazard, singleton_best, 2f, random_slotflav, and random_flav use
+                                     hazard, singleton_best, 2f, 2f_replan, random_slotflav, and random_flav use
                                      this sweep.
+replan_max_requests  : int         – optional; cap on how many already-assigned requests the
+                                     "2f_replan" policy re-solves with each batch,
+                                     soonest-scheduled first. 0 (default) = no cap.
 additional_strategies: list[str]   – offline strategies to run once per scenario
                                      (e.g. "offline_singleton_best", "offline_singleton_best_accurate",
                                      "offline_random_slotflav", "offline_random_flav", "offline_2f", "hazard",
@@ -121,6 +126,9 @@ DEFAULT_REALTIME_SLOTS = False
 DEFAULT_REALTIME_SPEED_SCALE = 0.05
 DEFAULT_ACO_N_ANTS = 40
 DEFAULT_ACO_N_ITERATIONS = 10
+# Online 2F policies are reported as "2f" / "2f_replan", without the generic
+# "online_" prefix the other online strategies get in result labels.
+ONLINE_2F_POLICIES = ("2f", "2f_replan")
 OUTPUT_SCHEMA_VERSION = 2
 
 RESULT_COLUMNS = [
@@ -220,6 +228,7 @@ def _write_rust_config(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
+    replan_max_requests: int = 0,
 ) -> Path:
     """Write a temporary nshift config.json; caller is responsible for deletion."""
     fd, tmp = tempfile.mkstemp(suffix=".json")
@@ -231,6 +240,7 @@ def _write_rust_config(
         "max_batch_solver_parallelism": max_batch_solver_parallelism,
         "aco_n_ants": aco_n_ants,
         "aco_n_iterations": aco_n_iterations,
+        "replan_max_requests": replan_max_requests,
     }
     if flavours:
         runner["flavours"] = flavours
@@ -694,6 +704,7 @@ def _run_online_phase(
     flavours: Optional[List[Dict[str, Any]]] = None,
     aco_n_ants: int = DEFAULT_ACO_N_ANTS,
     aco_n_iterations: int = DEFAULT_ACO_N_ITERATIONS,
+    replan_max_requests: int = 0,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run `online_strategies` once, independent of the DP phase (`batch_sizes`
     is always `[]` for this invocation — see `online_batch_sizes` instead).
@@ -714,6 +725,7 @@ def _run_online_phase(
         flavours=flavours,
         aco_n_ants=aco_n_ants,
         aco_n_iterations=aco_n_iterations,
+        replan_max_requests=replan_max_requests,
     )
     _run_rust_binary(rust_binary, tmp_config)
 
@@ -722,7 +734,7 @@ def _run_online_phase(
         if not summary_csv.exists():
             print(f"    WARNING: {summary_csv} not found; skipping online strategy={strategy}")
             continue
-        strategy_label = f"online_{strategy}"
+        strategy_label = strategy if strategy in ONLINE_2F_POLICIES else f"online_{strategy}"
         with open(summary_csv, newline="") as f:
             rows_csv = list(csv.DictReader(f))
         for row in rows_csv:
@@ -891,8 +903,12 @@ def _row_label(row: Dict[str, Any]) -> str:
     mode = row["strategy"]
     if mode.startswith("offline_singleton_"):
         return mode
+    if mode == "offline_2f":
+        return mode
     if mode.startswith("offline_"):
         return mode[len("offline_"):]
+    if mode in ONLINE_2F_POLICIES:
+        return f"{mode} (N={row['batch_size']})"
     if mode.startswith("online_"):
         return f"{mode[len('online_'):]} (N={row['batch_size']})"
     return f"N={row['batch_size']}"
@@ -935,9 +951,16 @@ def _build_top3_section(
     categories = [
         (
             "DP scheduling runs — top 3 by carbon cost",
-            lambda m: not m.startswith("online_") and not m.startswith("offline_"),
+            lambda m: (
+                m not in ONLINE_2F_POLICIES
+                and not m.startswith("online_")
+                and not m.startswith("offline_")
+            ),
         ),
-        ("Online alternative strategies — top 3 by carbon cost", lambda m: m.startswith("online_")),
+        (
+            "Online alternative strategies — top 3 by carbon cost",
+            lambda m: m in ONLINE_2F_POLICIES or m.startswith("online_"),
+        ),
         ("Offline alternative strategies — top 3 by carbon cost", lambda m: m.startswith("offline_")),
     ]
     sections = ["## Top executions per scenario\n"]
@@ -1067,6 +1090,7 @@ def run_battery(config_path: Path) -> None:
     )
     aco_n_ants = int(cfg.get("aco_n_ants", DEFAULT_ACO_N_ANTS))
     aco_n_iterations = int(cfg.get("aco_n_iterations", DEFAULT_ACO_N_ITERATIONS))
+    replan_max_requests = int(cfg.get("replan_max_requests", 0))
     realtime_slots = bool(cfg.get("realtime_slots", DEFAULT_REALTIME_SLOTS))
     realtime_speed_scale = float(cfg.get("realtime_speed_scale", DEFAULT_REALTIME_SPEED_SCALE))
     trim_future_assignments = bool(cfg.get("trim_future_assignments", False))
@@ -1191,6 +1215,7 @@ def run_battery(config_path: Path) -> None:
                 flavours=flavours,
                 aco_n_ants=aco_n_ants,
                 aco_n_iterations=aco_n_iterations,
+                replan_max_requests=replan_max_requests,
                     )
             all_rows.extend(rows)
             per_n_timing_rows.extend(n_timings)
