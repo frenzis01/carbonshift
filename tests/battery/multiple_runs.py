@@ -179,15 +179,15 @@ _SCENARIO_WAVE_SUFFIX = re.compile(
 # available solver choices for a test run.
 FLAVOURS: List[Dict[str, Any]] = [
     {"name": "Accurate", "error": 0.0, "duration_sec": 60.0},
-    # {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
-    # {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
+    {"name": "Balanced", "error": 2.5, "duration_sec": 30.0},
+    {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
 ]
 
 # TODO: better assess
 APPEND_SUFFIX_TO_SCENARIOS = True
 
 REPEATED_RUNS = 3
-BATTERY_ID_PREFIX = "T51"
+BATTERY_ID_PREFIX = "T30"
 
 # Select which supported scenario pattern(s) the default sweep runs.
 INPUT_PATTERNS = ("sinusoidal",)
@@ -197,7 +197,7 @@ CARBON_PATTERNS = ("sinusoidal",)
 # "in-phase"
 # "phase_opposition"
 # "phase-shifted"
-CARBON_REQUEST_ALIGNMENT = "phase-opposition"
+CARBON_REQUEST_ALIGNMENT = "in-phase"
 # Used only for phase-shifted; 0.25 is halfway from alignment to opposition.
 CARBON_PHASE_SHIFT_FRACTION = 0.25
 REQUEST_PATTERN_START = "low"
