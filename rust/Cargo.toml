@@ -2,8 +2,8 @@
 name = "carbonshift_rs"
 version = "0.1.0"
 edition = "2024"
-# Disable auto-discovery so the empty legacy stubs (src/bin/nshift.rs,
-# src/bin/run_nshift_speed.rs) are never picked up as binary targets.
+# Binaries are declared explicitly so a stray file under src/bin is never
+# picked up as a target.
 autobins = false
 
 # Explicitly declare only the real binaries.

@@ -536,7 +536,7 @@ fn write_run_outputs_inner(
     {
         let mut w = csv::Writer::from_path(run_dir.join("summary.csv")).unwrap();
         w.write_record(SUMMARY_CSV_HEADER).unwrap();
-        w.write_record(&summary_csv_row(summary)).unwrap();
+        w.write_record(summary_csv_row(summary)).unwrap();
         w.flush().unwrap();
     }
 

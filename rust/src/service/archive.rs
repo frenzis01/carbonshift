@@ -156,10 +156,10 @@ impl RequestArchive {
         let mut assignments = Vec::new();
         for (line_index, line) in std::io::BufReader::new(file).lines().enumerate() {
             let row = parse_archive_line(line?, line_index + 1)?;
-            if let Some(assignment) = row.assignment {
-                if (from_slot..=to_slot).contains(&assignment.scheduled_slot) {
-                    assignments.push(assignment);
-                }
+            if let Some(assignment) = row.assignment
+                && (from_slot..=to_slot).contains(&assignment.scheduled_slot)
+            {
+                assignments.push(assignment);
             }
         }
         Ok(assignments)

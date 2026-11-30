@@ -322,15 +322,15 @@ fn scenario_seed_2026_all_requests_scheduled_correctly() {
     let mut deadline_violations = 0usize;
 
     for a in final_assignments.values() {
-        if let Some(arrival) = a.arrival_slot {
-            if a.scheduled_slot < arrival {
-                slot_violations += 1;
-            }
+        if let Some(arrival) = a.arrival_slot
+            && a.scheduled_slot < arrival
+        {
+            slot_violations += 1;
         }
-        if let Some(deadline) = a.deadline_slot {
-            if a.scheduled_slot > deadline {
-                deadline_violations += 1;
-            }
+        if let Some(deadline) = a.deadline_slot
+            && a.scheduled_slot > deadline
+        {
+            deadline_violations += 1;
         }
     }
 

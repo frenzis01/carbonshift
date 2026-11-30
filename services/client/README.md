@@ -35,13 +35,13 @@ This downloads `wikitext-2-raw-v1` (~4 MB, text-generation prompts), `squad_v2` 
 ## Start (recommended order)
 
 1. **Executor** (directory `../executor`): `uvicorn app.main:app --port 9000`
-2. **CarbonShift** (directory `../carbonshift/rust`), configured to use the executor:
+2. **CarbonShift** (directory `../../rust`), configured to use the executor:
    ```sh
    EXECUTOR_URL=http://localhost:9000/dispatch \
    CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS=1 \
      ./target/release/carbonshift-service
    ```
-`CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS=1` is required locally because both the client's callback URL and CarbonShift's executor URL point to `localhost`; otherwise CarbonShift's SSRF guard rejects them. See `carbonshift/rust/PLAN_SERVICE.md`.
+`CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS=1` is required locally because both the client's callback URL and CarbonShift's executor URL point to `localhost`; otherwise CarbonShift's SSRF guard rejects them. See [`notes/PROJECT_INTERACTIONS.md`](../../notes/PROJECT_INTERACTIONS.md).
 3. **Client** (this directory): `uvicorn app.main:app --port 8100`
 
 ## Usage
@@ -105,7 +105,7 @@ With `mode: "realtime"`, the client submits the current slot's batch and then ge
 
 To test a plan that spans hours or days of traffic without waiting for real time, use `mode: "emulated"`. The client stores the plan; the provider coordinates each slot. At slot entry, CarbonShift and the executor enter the slot before the provider ticks the client, allowing the scheduler to dispatch already-due assignments and the executor to process them while the client submits more requests for that slot. Before advancing, the provider waits for every client's `TickResponse` and asks CarbonShift to close the slot; CarbonShift flushes partial batches and waits for executor callbacks for all jobs due in that slot. Only after this barrier does the provider advance the clocks. The executor's advance endpoint does not wait for inference; its worker continues in the background.
 
-The provider starts its virtual clock at **local midnight on the current day**. The first simulated time slot is therefore 00:00–01:00 (or the configured slot interval), even if the simulation starts later. The configured global epoch does not change: the provider preserves global slot IDs and sends all peers the same UTC timestamp for virtual midnight. Compose defaults to `TZ=UTC`; to use local midnight, set the same `TZ` (for example, `Europe/Rome`) for every service. The timezone and slot duration must align local midnight to a slot boundary. Run CarbonShift with `MANUAL_CLOCK=1` and the executor with `EXECUTOR_MANUAL_CLOCK=1`; it is also useful to lower `SUBMIT_WAIT_TIMEOUT_SECS` (for example, to `0.3`) because otherwise each request may wait for the default five-second submission timeout. See `carbonshift/rust/PLAN_SERVICE.md` for the full protocol rationale.
+The provider starts its virtual clock at **local midnight on the current day**. The first simulated time slot is therefore 00:00–01:00 (or the configured slot interval), even if the simulation starts later. The configured global epoch does not change: the provider preserves global slot IDs and sends all peers the same UTC timestamp for virtual midnight. Compose defaults to `TZ=UTC`; to use local midnight, set the same `TZ` (for example, `Europe/Rome`) for every service. The timezone and slot duration must align local midnight to a slot boundary. Run CarbonShift with `MANUAL_CLOCK=1` and the executor with `EXECUTOR_MANUAL_CLOCK=1`; it is also useful to lower `SUBMIT_WAIT_TIMEOUT_SECS` (for example, to `0.3`) because otherwise each request may wait for the default five-second submission timeout. See the provider [interface contract](../provider/INTERFACE.md) for the full protocol rationale.
 
 ```sh
 python scripts/run_emulation.py --slots 4 --per-slot 3 \
@@ -200,7 +200,7 @@ curl localhost:8100/metrics/progress
 
 ## Structured tests (battery runner)
 
-For repeatable performance evaluation, whether with a few micro-tests (5–10 requests to check that the architecture works) or larger runs, use the script in `tests/battery/`. It follows the approach of `carbonshift/tests/battery/run_battery.py` (configuration-driven scenarios, timestamped output directory, CSV, and README) but uses a different output directory and format because it tests HTTP, async processing, and callbacks rather than the standalone Rust solver.
+For repeatable performance evaluation, whether with a few micro-tests (5–10 requests to check that the architecture works) or larger runs, use the script in `tests/battery/`. It follows the approach of `tests/battery/run_battery.py` (at the repository root) (configuration-driven scenarios, timestamped output directory, CSV, and README) but uses a different output directory and format because it tests HTTP, async processing, and callbacks rather than the standalone Rust solver.
 
 ```sh
 python tests/battery/run_battery.py --config tests/battery/battery_config_micro.json   # 6 requests, sanity check
@@ -278,7 +278,7 @@ This writes or updates `client/model_stats.json`, a dictionary **indexed by mode
 Profiles use stable IDs (`<task-kind>-calibrated-v1`), measured flavours, an interpolated threshold, and the error semantics stored in the calibration data. The registration explicitly defines the window and cumulative constraint, so clients reusing the same ID must submit the same definition. If recalibration changes a policy, use `--profile-version v2` to create a different ID. Requests select the budget through `qos_profile_id`; the task kind still describes the executor operation. Different profiles do not share budgets and are scheduled in separate batches. Capacity tiers remain global and count requests from every profile.
 
 The default threshold is 75% of the range between the minimum and maximum errors of the calibrated flavours; use `--threshold-position` to change it. Thresholds and cumulative constraints apply to the QoS profile, not to a hard aggregate average across different tasks. The `/v1/stats` endpoint retains a fleet-wide average only as descriptive telemetry.
-3. **Correct with measured error** in live emulation or production, not in offline simulations that do not use CarbonShift. When the executor callback includes `result.quality_score`, CarbonShift replaces the assigned flavour's *predicted* error with the task-reported value in the associated profile's window and totals. See `carbonshift/rust/PLAN_SERVICE.md`.
+3. **Correct with measured error** in live emulation or production, not in offline simulations that do not use CarbonShift. When the executor callback includes `result.quality_score`, CarbonShift replaces the assigned flavour's *predicted* error with the task-reported value in the associated profile's window and totals. See [`notes/PROJECT_INTERACTIONS.md`](../../notes/PROJECT_INTERACTIONS.md).
 
 ## Restart and restore QoS profiles
 

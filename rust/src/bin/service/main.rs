@@ -1,5 +1,5 @@
 //! `carbonshift-service` — dockerizable REST front-end for the CarbonShift
-//! scheduling engine. See `rust/PLAN_SERVICE.md` for the architecture.
+//! scheduling engine. See `notes/PROJECT_DOCUMENTATION.md` for the architecture.
 //!
 //! Configuration is via environment variables (kept simple for containers):
 //! - `LISTEN_ADDR` (default `0.0.0.0:8080`): HTTP bind address.
@@ -11,8 +11,8 @@
 //! - `SUBMIT_WAIT_TIMEOUT_SECS` (default `5`): how long `POST /v1/requests`
 //!   waits for the solver to assign a slot before replying `202 pending`.
 //! - `TOTAL_SLOTS` (default `8640`, i.e. 24h at 10s/slot): planning horizon
-//!   size. The engine currently assumes a bounded horizon (see PLAN_SERVICE.md
-//!   §Known limitations) — pick a value large enough for how long the
+//!   size. The engine currently assumes a bounded horizon (there is no rolling
+//!   window; `GET /ready` signals when to replace the instance) — pick a value large enough for how long the
 //!   service will run before a restart.
 //! - `CARBONSHIFT_API_KEY` (optional): if set, `/v1/requests*` require an
 //!   `X-API-Key` header matching this value.
@@ -31,7 +31,7 @@
 //! - `HORIZON_READY_THRESHOLD` (default `0.9`): fraction of `TOTAL_SLOTS`
 //!   elapsed beyond which `GET /ready` returns `503`, so an orchestrator can
 //!   roll a replacement instance before the finite planning horizon runs out
-//!   (see PLAN_SERVICE.md Fase 6 — there is no in-engine rolling window).
+//!   (see notes/PROJECT_DOCUMENTATION.md — there is no in-engine rolling window).
 //! - `SLOT_DURATION_SECONDS` (default `10`): length of one planning slot;
 //!   use `1800` for 30-minute timeslots.
 //! - `PROVIDER_SLOT_MINUTES` (default derived from `SLOT_DURATION_SECONDS`):

@@ -216,8 +216,7 @@ pub struct StatsResponse {
 /// Response of `GET /v1/horizon` and (in abbreviated form) `GET /ready`.
 ///
 /// The engine's DP solver allocates arrays sized to the whole planning
-/// horizon (`Config::total_slots`) on every batch solve (see PLAN_SERVICE.md
-/// Fase 6), so `total_slots` is a hard, finite ceiling rather than a true
+/// horizon (`Config::total_slots`) on every batch solve, so `total_slots` is a hard, finite ceiling rather than a true
 /// rolling window. This endpoint lets an orchestrator (k8s, docker-compose)
 /// detect the horizon running out and roll a replacement instance before it
 /// does, using `GET /ready` as the readiness probe.

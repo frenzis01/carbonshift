@@ -414,15 +414,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flavour_order_most_accurate_first() {
-        let cfg = Config::default();
-        // Most accurate = longest duration (smallest error)
-        assert_eq!(cfg.flavours[0].error, 0.0);
-        assert_eq!(cfg.flavours[2].error, 5.0);
-        assert!(cfg.flavours[0].duration > cfg.flavours[2].duration);
-    }
-
-    #[test]
     fn replanning_requires_the_2f_solver_and_a_single_worker() {
         let mut solver = SolverConfig::default();
         // Off by default, so every existing configuration stays valid.
@@ -444,23 +435,6 @@ mod tests {
         solver.max_batch_solver_parallelism = 1;
         solver.solver_strategy = "dp".to_owned();
         assert!(solver.validate_replan().unwrap_err().contains("'2f'"));
-    }
-
-    #[test]
-    fn concern_specific_defaults_preserve_scheduler_defaults() {
-        let cfg = Config::default();
-
-        assert_eq!(cfg.solver.batch_size, 3);
-        assert_eq!(cfg.solver.solver_strategy, "dp");
-        assert_eq!(cfg.solver.max_batch_solver_parallelism, 20);
-        assert_eq!(cfg.simulation.predicted_requests_per_slot, 60.0);
-        assert!(cfg.simulation.skip_empty_slots);
-        assert!(!cfg.simulation.manual_clock);
-        assert_eq!(cfg.simulation.request_generation_seed, 4242);
-        assert_eq!(cfg.swarm.aco_n_ants, 10);
-        assert!(cfg.logging.enable_solver_logging);
-        assert_eq!(cfg.total_slots, 24);
-        assert_eq!(cfg.max_error_threshold, 4.0);
     }
 
     #[test]

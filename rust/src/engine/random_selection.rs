@@ -33,6 +33,19 @@ pub fn select_random_assignment<R: Rng + ?Sized>(
     if flavour_probabilities.len() != flavours.len() {
         return Err("flavour probability count does not match flavour count".to_string());
     }
+    // Weights are scaled by their sum below, so they need not be normalized,
+    // but negative, non-finite or all-zero weights have no sampling meaning.
+    let total_probability: f64 = flavour_probabilities.iter().sum();
+    if flavour_probabilities
+        .iter()
+        .any(|probability| !probability.is_finite() || *probability < 0.0)
+        || total_probability.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+        || !total_probability.is_finite()
+    {
+        return Err(
+            "flavour probabilities must be finite, non-negative and not all zero".to_string(),
+        );
+    }
 
     // Keep the unaffected dimension deterministic: flavour-only retains the
     // earliest slot, while slot-only always uses the minimum-error flavour.
@@ -51,7 +64,7 @@ pub fn select_random_assignment<R: Rng + ?Sized>(
             .map(|(index, _)| index)
             .expect("non-empty flavours checked above"),
         RandomSelectionMode::Flavour | RandomSelectionMode::Full => {
-            let random_value = rng.gen_range(0.0..1.0);
+            let random_value = rng.gen_range(0.0..1.0) * total_probability;
             let mut cumulative_probability = 0.0;
             let mut selected_index = flavours.len() - 1;
             for (index, probability) in flavour_probabilities.iter().enumerate() {
@@ -225,6 +238,33 @@ mod tests {
                 duration: 1.0,
             },
         ]
+    }
+
+    #[test]
+    fn malformed_probability_weights_are_rejected_and_unnormalized_ones_scaled() {
+        let flavours = flavours();
+        let mut rng = SmallRng::seed_from_u64(1);
+        let mut select = |weights: &[f64]| {
+            select_random_assignment(
+                RandomSelectionMode::Flavour,
+                0,
+                0,
+                &flavours,
+                weights,
+                &mut rng,
+            )
+        };
+        for bad in [[-0.5, 1.0, 0.5], [f64::NAN, 0.5, 0.5], [0.0, 0.0, 0.0]] {
+            assert!(select(&bad).is_err(), "{bad:?} must be rejected");
+        }
+        // Weights summing to 4 must still reach every positive-weight flavour
+        // and never the zero-weight one.
+        let mut seen = [false; 3];
+        for _ in 0..200 {
+            let (_, index) = select(&[2.0, 0.0, 2.0]).unwrap();
+            seen[index] = true;
+        }
+        assert_eq!(seen, [true, false, true]);
     }
 
     #[test]

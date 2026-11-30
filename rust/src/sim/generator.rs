@@ -193,8 +193,8 @@ fn generator_loop(
                     }
                 };
 
-                // Rispettiamo l'ordine di arrivo all'interno dello slot
-                requests.sort_by(|a, b| a.arrival_time.partial_cmp(&b.arrival_time).unwrap());
+                // Keep requests in arrival order within the slot.
+                requests.sort_by(|a, b| a.arrival_time.total_cmp(&b.arrival_time));
 
                 let num_requests = requests.len();
 

@@ -75,10 +75,10 @@ pub fn write_qos_profile_catalog(
     }
 
     fn reset_header(path: &str, fields: &[&str]) {
-        if let Some(parent) = Path::new(path).parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).expect("Cannot create CSV directory");
-            }
+        if let Some(parent) = Path::new(path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).expect("Cannot create CSV directory");
         }
         let mut writer = csv::Writer::from_path(path).expect("Cannot create CSV file");
         writer
@@ -265,10 +265,10 @@ fn run_id_from_data(data: &HashMap<String, String>) -> String {
 /// If the file is missing or has a different header, it is backed up and a
 /// fresh file is created with the correct header.
 fn ensure_header(path: &str, fields: &[&str]) {
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).ok();
-        }
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).ok();
     }
 
     let expected = fields.join(",");
@@ -280,7 +280,7 @@ fn ensure_header(path: &str, fields: &[&str]) {
             reader.read_line(&mut line).ok()?;
             Some(line.trim().to_string())
         });
-        first_line.map_or(true, |h| h != expected)
+        first_line.is_none_or(|h| h != expected)
     } else {
         true
     };

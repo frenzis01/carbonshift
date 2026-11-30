@@ -254,7 +254,7 @@ impl DpSolver {
         // path. Reapply the arrival, forecast, and horizon caps defensively
         // for direct callers, then sort once so warm keys match DP prefixes.
         let Some(ordered_requests) = order_requests_by_effective_deadline(
-            &input.requests,
+            input.requests,
             input.current_slot,
             input.error_window_future,
             forecast_cap,
@@ -296,8 +296,8 @@ impl DpSolver {
         // cannot choose a temporarily over-budget flavour expecting later
         // requests to compensate. The joint DP keeps those alternatives and
         // checks feasibility on complete paths.
-        let warm_is_feasible = input.max_error_threshold.map_or(true, |threshold| {
-            warm_keys.last().map_or(true, |k| {
+        let warm_is_feasible = input.max_error_threshold.is_none_or(|threshold| {
+            warm_keys.last().is_none_or(|k| {
                 let ec = k.error_count();
                 ec == 0.0 || (k.error_sum_bp as f64 / 100.0) / ec <= threshold
             })
@@ -423,7 +423,7 @@ impl DpSolver {
                 let warm_idx = items.iter().position(|(k, _)| k == warm_key);
 
                 // If the warm state is outside the top-K, reserve one slot for it.
-                let take_n = if warm_idx.map_or(false, |i| i >= self.pruning_k) {
+                let take_n = if warm_idx.is_some_and(|i| i >= self.pruning_k) {
                     self.pruning_k.saturating_sub(1)
                 } else {
                     self.pruning_k
@@ -432,12 +432,13 @@ impl DpSolver {
                 let mut trimmed: HashMap<_, _> = items.drain(..take_n.min(items.len())).collect();
 
                 // Inject the warm state if it was pruned away.
-                if let Some(wi) = warm_idx {
-                    if wi >= self.pruning_k && wi < take_n + items.len() {
-                        let actual_idx = wi - take_n;
-                        let (k, v) = items.remove(actual_idx);
-                        trimmed.insert(k, v);
-                    }
+                if let Some(wi) = warm_idx
+                    && wi >= self.pruning_k
+                    && wi < take_n + items.len()
+                {
+                    let actual_idx = wi - take_n;
+                    let (k, v) = items.remove(actual_idx);
+                    trimmed.insert(k, v);
                 }
 
                 dp_curr = trimmed;
@@ -575,7 +576,7 @@ impl DpSolver {
                     );
 
                     if std::ptr::eq(flavour, min_error_flavour)
-                        && fallback.map_or(true, |(c, _)| cost < c)
+                        && fallback.is_none_or(|(c, _)| cost < c)
                     {
                         fallback = Some((cost, slot));
                     }
@@ -585,18 +586,19 @@ impl DpSolver {
                     // threshold? Same accounting as the state update below
                     // and as `solve_batch`'s end-of-loop filter, just applied
                     // per-candidate instead of only at the very end.
-                    if let Some(threshold) = input.max_error_threshold {
-                        if slot >= window_start && slot <= window_end {
-                            let f_error_bp = (flavour.error * 100.0).round() as i64;
-                            let proj_sum = key.error_sum_bp + f_error_bp;
-                            let proj_cnt = key.error_count() + 1.0;
-                            if proj_cnt > 0.0 && (proj_sum as f64 / 100.0) / proj_cnt > threshold {
-                                continue; // infeasible candidate: skip it
-                            }
+                    if let Some(threshold) = input.max_error_threshold
+                        && slot >= window_start
+                        && slot <= window_end
+                    {
+                        let f_error_bp = (flavour.error * 100.0).round() as i64;
+                        let proj_sum = key.error_sum_bp + f_error_bp;
+                        let proj_cnt = key.error_count() + 1.0;
+                        if proj_cnt > 0.0 && (proj_sum as f64 / 100.0) / proj_cnt > threshold {
+                            continue; // infeasible candidate: skip it
                         }
                     }
 
-                    if best.map_or(true, |(c, _, _)| cost < c) {
+                    if best.is_none_or(|(c, _, _)| cost < c) {
                         best = Some((cost, flavour, slot));
                     }
                 }
@@ -695,7 +697,7 @@ impl DpSolver {
                     &inc_counts,
                     capacity_tiers,
                 );
-                if best.map_or(true, |(c, _)| cost < c) {
+                if best.is_none_or(|(c, _)| cost < c) {
                     best = Some((cost, slot));
                 }
             }
@@ -986,7 +988,7 @@ mod tests {
             carbon_cost_scale: 1.0 / 3600.0,
         };
         // First request is at position 1 → tier 1 (mult=1.0): cost = 40 * 1.0 * 60/3600
-        let cost_first = solver.incremental_carbon_cost(0, 60.0, &vec![0; 5], &vec![0; 5], &tiers);
+        let cost_first = solver.incremental_carbon_cost(0, 60.0, &[0; 5], &[0; 5], &tiers);
         assert!(
             (cost_first - 40.0 * 1.0 * 60.0 / 3600.0).abs() < 1e-9,
             "cost_first={cost_first}"
@@ -994,7 +996,7 @@ mod tests {
 
         // Second request is at position 2 → tier 2 (mult=2.0): cost = 40 * 2.0 * 60/3600
         // Previous request is NOT repriced — this is the per-request model.
-        let cost_second = solver.incremental_carbon_cost(0, 60.0, &vec![0; 5], &vec![1; 5], &tiers);
+        let cost_second = solver.incremental_carbon_cost(0, 60.0, &[0; 5], &[1; 5], &tiers);
         let expected_second = 40.0 * 2.0 * 60.0 / 3600.0;
         assert!(
             (cost_second - expected_second).abs() < 1e-9,
@@ -1053,7 +1055,7 @@ mod tests {
         for (i, &expected) in expected_costs.iter().enumerate() {
             let mut inc_counts = vec![0i64; 5];
             inc_counts[0] = i as i64; // i requests already placed at slot 0
-            let cost = solver.incremental_carbon_cost(0, 30.0, &vec![0; 5], &inc_counts, &tiers);
+            let cost = solver.incremental_carbon_cost(0, 30.0, &[0; 5], &inc_counts, &tiers);
             assert!(
                 (cost - expected).abs() < 1e-9,
                 "position={}: cost={cost}, expected={expected}",

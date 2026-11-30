@@ -66,8 +66,7 @@ pub(super) fn validate_solve_input(
     input: &SolveInput,
     scope: &SolverScope,
 ) -> Result<(), SolverError> {
-    let horizon = usize::try_from(scope.total_slots)
-        .map_err(|_| SolverError::Algorithm("planning horizon must be positive".to_owned()))?;
+    let horizon = scope.total_slots;
     if horizon == 0 {
         return Err(SolverError::Algorithm(
             "planning horizon must be positive".to_owned(),
@@ -100,7 +99,10 @@ pub(super) fn validate_solve_input(
     }
     if !input.carbon_cost_duration_scale.is_finite()
         || input.carbon_cost_duration_scale < 0.0
-        || input.carbon_forecast.iter().any(|value| !value.is_finite())
+        || input
+            .carbon_forecast
+            .iter()
+            .any(|value| !value.is_finite() || *value < 0.0)
     {
         return Err(SolverError::Algorithm(
             "carbon forecast and duration scale must be finite and non-negative".to_owned(),
@@ -238,8 +240,7 @@ pub(super) fn pick_feasible_flavour<'a>(
     // Keep `flav` as a reference so it can be returned with lifetime `'a`.
     for flav in sorted_flavours {
         if qos.cumulative_error_constraint_active {
-            let new_avg =
-                (qos.cumulative_err.sum + flav.error) / (qos.cumulative_err.count as f64 + 1.0);
+            let new_avg = (qos.cumulative_err.sum + flav.error) / (qos.cumulative_err.count + 1.0);
             if new_avg > qos.max_average_error {
                 continue;
             }
@@ -295,6 +296,47 @@ mod tests {
     use super::*;
     use crate::engine::qos::QosProfileId;
     use crate::engine::solver::{ErrorTotals, ErrorWindowInput};
+
+    #[test]
+    fn negative_or_non_finite_forecast_values_are_rejected() {
+        let scope = SolverScope {
+            profile_id: QosProfileId::default_profile(),
+            total_slots: 4,
+        };
+        let valid = SolveInput {
+            current_slot: 0,
+            requests: Vec::new(),
+            carbon_forecast: vec![100.0; 4],
+            capacity_tiers: Vec::new(),
+            baseline_slot_counts: HashMap::new(),
+            carbon_cost_duration_scale: 1.0,
+            forecast_max_slot: Some(3),
+            qos: QoSProfileInput {
+                profile_id: QosProfileId::default_profile(),
+                flavours: vec![Flavour {
+                    name: "Fast".into(),
+                    error: 0.0,
+                    duration: 1.0,
+                }],
+                cumulative_error_constraint_active: false,
+                cumulative_error_hard_limit: false,
+                cumulative_err: ErrorTotals::default(),
+                err_by_slot: HashMap::new(),
+                max_average_error: 10.0,
+                error_window: ErrorWindowInput {
+                    baseline_err: ErrorTotals::default(),
+                    past_slots: 0,
+                    future_slots: 0,
+                },
+            },
+        };
+        assert!(validate_solve_input(&valid, &scope).is_ok());
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut input = valid.clone();
+            input.carbon_forecast[2] = bad;
+            assert!(validate_solve_input(&input, &scope).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn capacity_position_uses_global_occupancy_not_profile_error_count() {

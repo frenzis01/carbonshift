@@ -1,4 +1,4 @@
-//! REST/HTTP service layer (Phase 2+, see `rust/PLAN_SERVICE.md`).
+//! REST/HTTP service layer (Phase 2+, see `notes/PROJECT_DOCUMENTATION.md`).
 //!
 //! Turns the `engine` scheduling core into a dockerizable network service:
 //! accepts job submissions over HTTP, replies immediately with the assigned

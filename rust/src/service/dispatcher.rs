@@ -58,7 +58,7 @@ pub async fn run(state: AppState) {
 /// Once past the configured horizon threshold, new requests can no longer be
 /// placed (the DP solver caps deadlines at `total_slots - 1`) — this only
 /// logs a heads-up; `GET /ready` (see `handlers::ready`) is what actually
-/// gates traffic for an orchestrator (PLAN_SERVICE.md Fase 6: the engine has
+/// gates traffic for an orchestrator (notes/PROJECT_DOCUMENTATION.md: the engine has
 /// no rolling horizon, so the mitigation is "roll a replacement instance
 /// before this happens", not "keep running forever").
 fn warn_if_near_horizon(state: &AppState, current_slot: i32, warned: &mut bool) {
@@ -73,7 +73,7 @@ fn warn_if_near_horizon(state: &AppState, current_slot: i32, warned: &mut bool) 
             total_slots = total,
             "approaching the planning horizon (TOTAL_SLOTS); GET /ready now reports \
              not-ready so an orchestrator can roll a replacement instance \
-             (see PLAN_SERVICE.md, Fase 6: no rolling horizon yet)"
+             (see notes/PROJECT_DOCUMENTATION.md: no rolling horizon yet)"
         );
         *warned = true;
     }
@@ -255,20 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn backoff_grows_exponentially_and_caps() {
-        assert_eq!(backoff_delay(1, 100, 10_000), Duration::from_millis(100));
-        assert_eq!(backoff_delay(2, 100, 10_000), Duration::from_millis(200));
-        assert_eq!(backoff_delay(3, 100, 10_000), Duration::from_millis(400));
-        assert_eq!(
-            backoff_delay(10, 100, 10_000),
-            Duration::from_millis(10_000)
-        );
-    }
-
-    #[test]
-    fn backoff_never_overflows_on_large_attempt_counts() {
-        let d = backoff_delay(1000, 100, 60_000);
-        assert_eq!(d, Duration::from_millis(60_000));
+    fn backoff_doubles_up_to_the_cap_and_never_overflows() {
+        let delays: Vec<_> = [1, 2, 3, 10, 1000]
+            .map(|attempt| backoff_delay(attempt, 100, 10_000).as_millis())
+            .into();
+        assert_eq!(delays, vec![100, 200, 400, 10_000, 10_000]);
     }
 
     #[test]

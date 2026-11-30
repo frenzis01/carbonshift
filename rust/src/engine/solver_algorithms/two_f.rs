@@ -596,7 +596,7 @@ fn enumerate_colourings(
             &flavours[flavour_index],
             &input.carbon_forecast,
             &input.capacity_tiers,
-            &slot_counts,
+            slot_counts,
             input.carbon_cost_duration_scale,
         );
         if !cost.is_finite() || cost < 0.0 {
@@ -654,12 +654,11 @@ fn offline_greedy_colouring(
     let cumulative = &input.qos.cumulative_err;
     let cumulative_count = cumulative.count + placed.len() as f64;
     let check_cumulative = input.qos.cumulative_error_hard_limit && cumulative_count > 0.0;
-    if check_cumulative {
-        if (cumulative.sum + minimum_error * placed.len() as f64) / cumulative_count
+    if check_cumulative
+        && (cumulative.sum + minimum_error * placed.len() as f64) / cumulative_count
             > input.qos.max_average_error
-        {
-            return Ok(None);
-        }
+    {
+        return Ok(None);
     }
 
     let mut request_order: Vec<usize> = (0..placed.len()).collect();
@@ -857,8 +856,8 @@ mod tests {
     ) -> Result<crate::engine::solver::SolverProposal, crate::engine::solver::SolverError> {
         let algorithm = TwoFAlgorithm::new(mode);
         let solver_scope = scope(input.carbon_forecast.len());
-        let state = algorithm.initial_state(&solver_scope);
-        let (proposal, _) = algorithm.solve(&state, &solver_scope, input)?;
+        algorithm.initial_state(&solver_scope);
+        let (proposal, _) = algorithm.solve(&(), &solver_scope, input)?;
         Ok(proposal)
     }
 

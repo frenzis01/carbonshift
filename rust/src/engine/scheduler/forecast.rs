@@ -30,8 +30,14 @@ pub fn generate_carbon_intensity_forecast(
     let mut forecast: Vec<f64> = Vec::new();
     let mut noise_state = 0.0;
 
-    let normal_dist = Normal::new(0.0, noise_std).unwrap();
-    // .expect("Invalid normal distribution");
+    // A negative or non-finite standard deviation is not a valid distribution;
+    // treat it as "no noise" instead of panicking inside a public function.
+    let noise_std = if noise_std.is_finite() {
+        noise_std.max(0.0)
+    } else {
+        0.0
+    };
+    let normal_dist = Normal::new(0.0, noise_std).expect("a finite, non-negative std is valid");
 
     for slot in 0..total_slots {
         let mut x = ((slot % cycle) as f64) / (cycle as f64);
@@ -54,7 +60,7 @@ pub fn generate_carbon_intensity_forecast(
 
         let trend = night_max - (night_max - day_min) * daylight_factor;
 
-        // Aggiorna lo stato del rumore con autocorrelazione
+        // Autocorrelated noise: carry a fraction of the previous noise forward.
         let random_noise: f64 = Distribution::sample(&normal_dist, &mut rng);
         noise_state = noise_persistence * noise_state + random_noise;
 
@@ -143,6 +149,14 @@ mod tests {
             first.iter().all(|value| value.is_finite() && *value >= 1.0),
             "forecast intensities must be finite and respect the 1.0 lower bound"
         );
+    }
+
+    #[test]
+    fn invalid_noise_std_means_no_noise_instead_of_panicking() {
+        let quiet = forecast(24, 24, 5, 0.0, 0.95);
+        for invalid in [-3.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(forecast(24, 24, 5, invalid, 0.95), quiet);
+        }
     }
 
     #[test]

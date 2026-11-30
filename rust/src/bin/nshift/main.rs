@@ -361,7 +361,7 @@ fn recompute_carbon_costs(
         for (pos_idx, &(req_id, dur)) in reqs.iter().enumerate() {
             let position = (pos_idx + 1) as i64;
             let mult = get_capacity_multiplier(tiers, position);
-            req_cost.insert(req_id, carbon * mult * dur as f64 * scale);
+            req_cost.insert(req_id, carbon * mult * dur * scale);
         }
     }
 
@@ -559,7 +559,7 @@ fn main() {
             let mut w =
                 csv::Writer::from_path(bcfg.output_dir.join("baseline_summary.csv")).unwrap();
             w.write_record(SUMMARY_CSV_HEADER).unwrap();
-            w.write_record(&summary_csv_row(&summary)).unwrap();
+            w.write_record(summary_csv_row(&summary)).unwrap();
             w.flush().unwrap();
         }
         println!(
@@ -707,7 +707,7 @@ fn main() {
             let mut w = csv::Writer::from_path(strat_dir.join("summary_by_n.csv")).unwrap();
             w.write_record(SUMMARY_CSV_HEADER).unwrap();
             for s in strat_summaries.iter().rev() {
-                w.write_record(&summary_csv_row(s)).unwrap();
+                w.write_record(summary_csv_row(s)).unwrap();
             }
             w.flush().unwrap();
         }
@@ -774,7 +774,7 @@ fn main() {
         let mut w = csv::Writer::from_path(bcfg.output_dir.join("summary_by_n.csv")).unwrap();
         w.write_record(SUMMARY_CSV_HEADER).unwrap();
         for s in &dp_summaries {
-            w.write_record(&summary_csv_row(s)).unwrap();
+            w.write_record(summary_csv_row(s)).unwrap();
         }
         w.flush().unwrap();
     }

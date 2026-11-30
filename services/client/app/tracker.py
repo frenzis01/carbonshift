@@ -196,14 +196,6 @@ class RequestTracker:
                 and callback_result.get("baseline_execution_time_sec") is None
             ):
                 callback_result["baseline_execution_time_sec"] = baseline_execution_time_sec
-        # TODO: remove these prints
-        # logger.info("actual_error_pct=%s", actual_error_pct)
-        # logger.info("result=%s", result)
-        # logger.info("actual_carbon_cost=%s, actual_baseline_carbon_cost=%s", actual_carbon_cost, actual_baseline_carbon_cost)
-        # logger.info("execution_time_sec=%s, baseline_execution_time_sec=%s", execution_time_sec, baseline_execution_time_sec)
-        # TODO: Log at which slot the request was sent and what is the current slot
-        # logger.info("sent_at_slot=%s, current_slot=%s", t.sent_at_slot, get_current_slot())
-        # logger.info("Received callback for request_id=%s / scheduled slot %s ", request_id, t.scheduled_slot if t else None)
         with self._lock:
             t.callback_received_at = datetime.now(timezone.utc)
             t.success = success

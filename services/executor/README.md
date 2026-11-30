@@ -88,7 +88,7 @@ The `reference*` fields are optional. When present, the executor also calculates
 
 ### `POST /dispatch` — CarbonShift adapter
 
-This uses the exact payload schema sent by CarbonShift's Rust dispatcher (`ExecutorDispatchPayload`; see `carbonshift/rust/src/service/models.rs`): `{request_id, scheduled_slot, execute_at, flavour, carbon_cost, callback_url, payload}`. `execute_at` is the UTC boundary of the assigned slot, serialized as a timezone-aware RFC 3339 timestamp; the executor keeps the job queued until that instant. In realtime mode it uses the system UTC clock and has no independent slot counter. In emulation, the initial announcement sets the exact provider virtual timestamp and each rollover advances by one slot duration. The executor reads `task` and `input` from inside `payload`; see [Integration with CarbonShift](#integration-with-carbonshift). `request_id` is also an idempotency key: repeating an identical dispatch returns the existing queued or completed job without running inference again, while reusing the ID with different data returns `409 Conflict`.
+This uses the exact payload schema sent by CarbonShift's Rust dispatcher (`ExecutorDispatchPayload`; see `rust/src/service/models.rs` at the repository root): `{request_id, scheduled_slot, execute_at, flavour, carbon_cost, callback_url, payload}`. `execute_at` is the UTC boundary of the assigned slot, serialized as a timezone-aware RFC 3339 timestamp; the executor keeps the job queued until that instant. In realtime mode it uses the system UTC clock and has no independent slot counter. In emulation, the initial announcement sets the exact provider virtual timestamp and each rollover advances by one slot duration. The executor reads `task` and `input` from inside `payload`; see [Integration with CarbonShift](#integration-with-carbonshift). `request_id` is also an idempotency key: repeating an identical dispatch returns the existing queued or completed job without running inference again, while reusing the ID with different data returns `409 Conflict`.
 
 ### Other endpoints
 
@@ -156,7 +156,7 @@ For QA/NER, `actual_error_pct` follows the measured `quality_score` even for the
 
 ## Manual-clock emulation
 
-For multi-slot tests without waiting for real time, set `EXECUTOR_MANUAL_CLOCK=1`; see `carbonshift/rust/PLAN_SERVICE.md` for the complete protocol shared with CarbonShift. The queue clock is frozen and advances only through `POST /admin/advance-slot`, which moves it to the next slot, wakes the worker, and returns immediately without waiting for inference. The provider is the time master: after CarbonShift closes the previous slot, it advances CarbonShift and the executor, then starts client ticks. CarbonShift does not close a slot until all clients have submitted their requests and callbacks have arrived for all jobs due in that slot. The worker can therefore process jobs while clients are still submitting requests for the same slot. If the slot duration sent by the provider does not match `EXECUTOR_SLOT_MINUTES`, the endpoint returns `409`.
+For multi-slot tests without waiting for real time, set `EXECUTOR_MANUAL_CLOCK=1`; see the provider [interface contract](../provider/INTERFACE.md) for the complete protocol shared with CarbonShift. The queue clock is frozen and advances only through `POST /admin/advance-slot`, which moves it to the next slot, wakes the worker, and returns immediately without waiting for inference. The provider is the time master: after CarbonShift closes the previous slot, it advances CarbonShift and the executor, then starts client ticks. CarbonShift does not close a slot until all clients have submitted their requests and callbacks have arrived for all jobs due in that slot. The worker can therefore process jobs while clients are still submitting requests for the same slot. If the slot duration sent by the provider does not match `EXECUTOR_SLOT_MINUTES`, the endpoint returns `409`.
 
 ```sh
 EXECUTOR_MANUAL_CLOCK=1 EXECUTOR_SLOT_MINUTES=30 uvicorn app.main:app --port 9000
@@ -171,7 +171,7 @@ The client (in `../client/`; see its README) sends requests to CarbonShift, not 
 
 ```sh
 EXECUTOR_URL=http://<host-executor>:9000/dispatch \
-  ./carbonshift/rust/target/release/carbonshift-service
+  ../../rust/target/release/carbonshift-service
 ```
 
 The opaque `payload` field is forwarded unchanged by CarbonShift and must contain `{"task": ..., "input": {...}}` in the format expected by this executor. CarbonShift handles only the slot, flavour, and timing; the job input is carried in `payload`.

@@ -12,6 +12,7 @@
 /// 2. The iteration’s best ant has cost (L).
 /// 3. The working pheromone evaporates: tau[i] *= 1 - rho.
 /// 4. Each placement in that best solution adds a deposit of Q / L to its slot, where Q is q_deposit.
+///
 /// This is repeated each iteration.
 /// Local changes are applied per iteration, not globally. Only the committed best solution globally updates pheromone.
 use std::collections::HashSet;
@@ -404,12 +405,12 @@ impl SolverAlgorithm for AcoAlgorithm {
             // larger Q/L trace on each slot it used.
             let deposit = self.config.q_deposit / total_committed_cost;
             for assignment in committed {
-                if let Ok(slot) = usize::try_from(assignment.scheduled_slot) {
-                    if let Some(pheromone) = state.tau.get_mut(slot) {
-                        // Deposit once per accepted request; requests sharing
-                        // a slot reinforce that slot once each.
-                        *pheromone += deposit;
-                    }
+                if let Ok(slot) = usize::try_from(assignment.scheduled_slot)
+                    && let Some(pheromone) = state.tau.get_mut(slot)
+                {
+                    // Deposit once per accepted request; requests sharing
+                    // a slot reinforce that slot once each.
+                    *pheromone += deposit;
                 }
             }
         }

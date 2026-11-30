@@ -164,8 +164,8 @@ impl SolverSnapshot {
         window_past: i32,
         window_future: i32,
     ) -> WindowErrorStats {
-        let start = center_slot - window_past;
-        let end = center_slot + window_future;
+        let start = center_slot.saturating_sub(window_past);
+        let end = center_slot.saturating_add(window_future);
         let (error_sum, count) = sum_slot_error_totals(&self.global_slot_errors, start, end);
         let average = if count > 0 {
             error_sum / count as f64
@@ -215,8 +215,8 @@ impl SolverSnapshot {
         window_past: i32,
         window_future: i32,
     ) -> WindowErrorStats {
-        let start = center_slot - window_past;
-        let end = center_slot + window_future;
+        let start = center_slot.saturating_sub(window_past);
+        let end = center_slot.saturating_add(window_future);
         let (error_sum, count) = self
             .profile_slot_errors
             .get(profile_id)
@@ -1053,7 +1053,7 @@ impl SharedState {
             Err(error) => {
                 // Snapshot construction failed after the claim. Restore the
                 // claimed requests before surfacing the explicit error.
-                requests.extend(g.pending.drain(..));
+                requests.append(&mut g.pending);
                 g.pending = requests;
                 return Err(error);
             }
@@ -1061,16 +1061,16 @@ impl SharedState {
 
         // Initialize profile slot errors map
         let mut profile_slot_errors = HashMap::new();
-        if scope.history_from_slot <= scope.error_through_slot {
-            if let Some(slots) = g.profile_slot_errors.get(&scope.profile_id) {
-                // Error history is profile-specific and compact, so copy its
-                // per-slot sums/counts rather than historical Assignment rows.
-                let selected_slots = slots
-                    .range(scope.history_from_slot..=scope.error_through_slot)
-                    .map(|(slot, totals)| (*slot, *totals))
-                    .collect();
-                profile_slot_errors.insert(scope.profile_id.clone(), selected_slots);
-            }
+        if scope.history_from_slot <= scope.error_through_slot
+            && let Some(slots) = g.profile_slot_errors.get(&scope.profile_id)
+        {
+            // Error history is profile-specific and compact, so copy its
+            // per-slot sums/counts rather than historical Assignment rows.
+            let selected_slots = slots
+                .range(scope.history_from_slot..=scope.error_through_slot)
+                .map(|(slot, totals)| (*slot, *totals))
+                .collect();
+            profile_slot_errors.insert(scope.profile_id.clone(), selected_slots);
         }
 
         // Initialize global slot errors map
@@ -1115,7 +1115,7 @@ impl SharedState {
                 .or_insert(enqueued_at_ms);
         }
         // Prepend: append existing queue to the end of `requests`, then replace.
-        requests.extend(g.pending.drain(..));
+        requests.append(&mut g.pending);
         g.pending = requests;
     }
 
@@ -1283,7 +1283,7 @@ impl SharedState {
             .assignments
             .values()
             .filter(|assignment| {
-                profile_id.map_or(true, |profile_id| assignment.qos_profile_id == *profile_id)
+                profile_id.is_none_or(|profile_id| assignment.qos_profile_id == *profile_id)
             })
             .map(|assignment| assignment.carbon_cost)
             .sum()
@@ -1411,7 +1411,7 @@ impl SharedState {
     // ── error stats ───────────────────────────────────────────────────────
 
     /// Weighted error statistics for a sliding window
-    /// `[center_slot − window_past, center_slot + window_future]`.
+    /// `[center_slot − window_past, center_slot.saturating_add(window_future)]`.
     ///
     /// Assignments whose `request_id` is in `exclude` are skipped (used when
     /// re-planning movable future assignments).
@@ -1423,8 +1423,8 @@ impl SharedState {
         exclude: &std::collections::HashSet<u64>,
     ) -> WindowErrorStats {
         let g = self.inner.lock().unwrap();
-        let start = center_slot - window_past;
-        let end = center_slot + window_future;
+        let start = center_slot.saturating_sub(window_past);
+        let end = center_slot.saturating_add(window_future);
         let (error_sum, count) = if exclude.is_empty() {
             sum_slot_error_totals(&g.global_slot_errors, start, end)
         } else {
@@ -1460,8 +1460,8 @@ impl SharedState {
         exclude: &HashSet<u64>,
     ) -> WindowErrorStats {
         let g = self.inner.lock().unwrap();
-        let start = center_slot - window_past;
-        let end = center_slot + window_future;
+        let start = center_slot.saturating_sub(window_past);
+        let end = center_slot.saturating_add(window_future);
         let (error_sum, count) = if exclude.is_empty() {
             g.profile_slot_errors
                 .get(profile_id)

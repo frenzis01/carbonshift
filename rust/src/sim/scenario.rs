@@ -75,7 +75,29 @@ impl Scenario {
     pub fn from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let data = std::fs::read_to_string(path)?;
         let s: Self = serde_json::from_str(&data)?;
+        s.validate()?;
         Ok(s)
+    }
+
+    /// Reject scenarios that would make `requests_by_slot` index out of range.
+    ///
+    /// Arrivals past the horizon are still clamped into the last slot (older
+    /// scenarios rely on it), but an empty horizon or a negative arrival slot
+    /// is a malformed file rather than something to repair silently.
+    fn validate(&self) -> Result<(), String> {
+        if self.metadata.total_slots <= 0 {
+            return Err(format!(
+                "scenario total_slots must be positive, got {}",
+                self.metadata.total_slots
+            ));
+        }
+        if let Some(request) = self.requests.iter().find(|r| r.arrival_slot < 0) {
+            return Err(format!(
+                "scenario request {} has a negative arrival_slot",
+                request.request_id
+            ));
+        }
+        Ok(())
     }
 
     /// Group requests by `arrival_slot` into a `Vec<Vec<Request>>` indexed by slot.
@@ -99,5 +121,42 @@ impl Scenario {
             *counts.entry(sr.arrival_slot).or_insert(0) += 1;
         }
         counts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scenario(total_slots: i32, arrival_slot: i32) -> Scenario {
+        let json = serde_json::json!({
+            "metadata": {
+                "total_slots": total_slots, "slot_duration_seconds": 60.0,
+                "requests_per_slot": 1.0, "request_rate_std_factor": 0.0,
+                "deadline_min_slack": 0, "deadline_max_slack": 1,
+                "max_error_threshold": 4.0, "error_window_past": 0,
+                "error_window_future": 0, "error_window_past_decay_slots": 0,
+                "carbon_intensity_cycle_slots": 2,
+                "carbon_random_noise_amplitude": 0.0, "seed": 1
+            },
+            "carbon_forecast": [1.0],
+            "requests": [{"request_id": 7, "arrival_slot": arrival_slot,
+                          "deadline_slot": arrival_slot + 1, "arrival_time": 0.0}]
+        });
+        serde_json::from_value(json).expect("test scenario JSON matches the schema")
+    }
+
+    #[test]
+    fn malformed_scenarios_are_rejected_instead_of_panicking_later() {
+        assert!(scenario(4, 1).validate().is_ok());
+        assert!(scenario(0, 0).validate().is_err());
+        assert!(scenario(4, -1).validate().is_err());
+    }
+
+    #[test]
+    fn arrivals_past_the_horizon_are_clamped_into_the_last_slot() {
+        let by_slot = scenario(4, 9).requests_by_slot();
+        assert_eq!(by_slot.len(), 4);
+        assert_eq!(by_slot[3].len(), 1);
     }
 }

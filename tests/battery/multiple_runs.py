@@ -183,7 +183,6 @@ FLAVOURS: List[Dict[str, Any]] = [
     {"name": "Fast", "error": 5.0, "duration_sec": 10.0},
 ]
 
-# TODO: better assess
 APPEND_SUFFIX_TO_SCENARIOS = True
 
 REPEATED_RUNS = 3

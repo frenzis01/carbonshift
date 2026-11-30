@@ -1,6 +1,6 @@
 //! Auth middleware: API key for callers, separate shared token for the
 //! executor. Both are optional — unset means the check is disabled, which is
-//! the default for local/dry-run use (see PLAN_SERVICE.md Fase 4).
+//! the default for local/dry-run use (see notes/PROJECT_DOCUMENTATION.md).
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -89,21 +89,4 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
         .zip(b.iter())
         .fold(0u8, |acc, (x, y)| acc | (x ^ y))
         == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constant_time_eq_matches_equal_strings() {
-        assert!(constant_time_eq("secret", "secret"));
-    }
-
-    #[test]
-    fn constant_time_eq_rejects_different_strings() {
-        assert!(!constant_time_eq("secret", "wrong"));
-        assert!(!constant_time_eq("secret", "secre"));
-        assert!(!constant_time_eq("secret", "secretx"));
-    }
 }

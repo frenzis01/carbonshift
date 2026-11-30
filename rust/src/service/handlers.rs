@@ -14,7 +14,7 @@ use crate::engine::qos::{QosProfile, QosProfileId, TaskKindId};
 use crate::engine::types::{
     Assignment, Flavour, Request as EngineRequest, get_capacity_multiplier,
 };
-use crate::service::archive::ArchivedRequest;
+use crate::service::archive::{ArchivedRequest, RequestArchive};
 use crate::service::models::{
     AssignmentItem, AssignmentsQuery, CallerCallbackPayload, CostMetricsQuery, CostMetricsResponse,
     ErrorHistoryResponse, ExecutorCallbackPayload, HorizonResponse, QosProfileResponse,
@@ -130,7 +130,23 @@ fn validate_callback_url(raw: &str, allow_private: bool) -> Result<(), String> {
                 IpAddr::V4(v4) => {
                     v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
                 }
-                IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+                IpAddr::V6(v6) => {
+                    // An IPv4-mapped address (::ffff:10.0.0.1) reaches the
+                    // IPv4 stack, so judge it by its embedded IPv4 address.
+                    if let Some(v4) = v6.to_ipv4_mapped() {
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                    } else {
+                        let first = v6.segments()[0];
+                        v6.is_loopback()
+                            || v6.is_unspecified()
+                            // fc00::/7 unique-local and fe80::/10 link-local.
+                            || (first & 0xfe00) == 0xfc00
+                            || (first & 0xffc0) == 0xfe80
+                    }
+                }
             };
             if is_private {
                 return Err("callback_url points to a loopback/private address; set \
@@ -431,13 +447,13 @@ fn resolve_request_profile(
             })
         })
         .transpose()?;
-    if let (Some(explicit), Some(payload)) = (body.task_kind.as_deref(), payload_task_kind) {
-        if explicit != payload {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "task_kind conflicts with payload.task",
-            ));
-        }
+    if let (Some(explicit), Some(payload)) = (body.task_kind.as_deref(), payload_task_kind)
+        && explicit != payload
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "task_kind conflicts with payload.task",
+        ));
     }
     let requested_task_kind = body
         .task_kind
@@ -580,7 +596,7 @@ pub async fn horizon(State(state): State<AppState>) -> Json<HorizonResponse> {
 
 /// `GET /ready` — readiness probe: `503` once the horizon is nearly
 /// exhausted, so an orchestrator stops routing new traffic here and can
-/// roll a replacement instance (see PLAN_SERVICE.md Fase 6).
+/// roll a replacement instance (see notes/PROJECT_DOCUMENTATION.md).
 pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<HorizonResponse>) {
     let h = compute_horizon(&state);
     // Readiness turns false before exhaustion so an orchestrator can stop
@@ -617,16 +633,14 @@ pub async fn advance_slot(
     }
     // TODO: too much slot naming here... evaluate if it's possible to simplify.
 
-    // Fail loudly if there we cannot set offset
-    if body.current_slot.is_none() {
+    // Fail loudly if we cannot set the offset.
+    let Some(body_current_slot) = body.current_slot else {
         tracing::error!("Current slot is not provided in the request body");
         return Err(api_error(
             StatusCode::CONFLICT,
             "Current slot is not provided in the request body",
         ));
-    }
-
-    let body_current_slot = body.current_slot.unwrap();
+    };
     if let Some(provider_slot_minutes) = body.slot_minutes {
         let provider_slot_duration_secs = provider_slot_minutes * 60.0;
         if !provider_slot_duration_secs.is_finite()
@@ -647,16 +661,21 @@ pub async fn advance_slot(
     // The provider uses global slot numbers while the engine uses a local
     // horizon beginning at zero. Learn their fixed offset on the first call,
     // then translate every later provider slot through it.
-    let slot_epoch_offset = update_slot_epoch_offset(&state, body_current_slot).unwrap_or(0);
-
-    // let Some(offset) = slot_epoch_offset else { /* 409 */ };
-    let target_engine_slot = (body_current_slot - slot_epoch_offset as i64) as i32; // i64
+    let slot_epoch_offset = update_slot_epoch_offset(&state, body_current_slot)
+        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let target_engine_slot =
+        to_engine_slot(body_current_slot, slot_epoch_offset).ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "provider slot is outside the engine range",
+            )
+        })?;
     if let Some(slot_start_utc) = &body.slot_start_utc {
         let boundary = chrono::DateTime::parse_from_rfc3339(slot_start_utc)
             .map_err(|error| {
                 api_error(
                     StatusCode::BAD_REQUEST,
-                    &format!("slot_start_utc must be an RFC 3339 timestamp: {error}"),
+                    format!("slot_start_utc must be an RFC 3339 timestamp: {error}"),
                 )
             })?
             .with_timezone(&chrono::Utc);
@@ -737,7 +756,7 @@ pub async fn advance_slot(
         // Update the forecast for the next K(=24) slots in the state.carbon_forecast hashmap.
         let mut carbon_forecast = state.carbon_forecast.write().unwrap();
         for point in forecast {
-            let idx = point.slot - slot_epoch_offset as i64;
+            let idx = point.slot.saturating_sub(i64::from(slot_epoch_offset));
             // range check for subtraction
             if idx < 0 {
                 tracing::warn!(
@@ -831,13 +850,12 @@ pub async fn close_slot(
             "provider slot offset is not initialized",
         )
     })?;
-    let engine_slot =
-        i32::try_from(body.current_slot - i64::from(slot_epoch_offset)).map_err(|_| {
-            api_error(
-                StatusCode::CONFLICT,
-                "provider slot is outside the engine range",
-            )
-        })?;
+    let engine_slot = to_engine_slot(body.current_slot, slot_epoch_offset).ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "provider slot is outside the engine range",
+        )
+    })?;
     if engine_slot < 0 || engine_slot >= state.scheduler.total_slots {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -921,7 +939,7 @@ pub async fn close_slot(
                 .filter(|assignment| {
                     tracked_by_id
                         .get(&assignment.request_id)
-                        .map_or(true, |(_, status, _)| {
+                        .is_none_or(|(_, status, _)| {
                             matches!(*status, RequestStatus::Pending | RequestStatus::Scheduled)
                         })
                 })
@@ -941,8 +959,7 @@ pub async fn close_slot(
                 due_assignments
                     .iter()
                     .filter(|assignment| {
-                        tracked_by_id.get(&assignment.request_id).map_or(
-                            true,
+                        tracked_by_id.get(&assignment.request_id).is_none_or(
                             |(_, status, callback_received)| {
                                 !callback_received
                                     || !matches!(
@@ -1018,14 +1035,30 @@ pub async fn close_slot(
 /// Called by `advance_slot` before it translates provider indices. The first
 /// message anchors the provider's global slot to CarbonShift's current local
 /// slot; later messages reuse that same mapping instead of recalculating it.
-fn update_slot_epoch_offset(state: &AppState, slot_0: i64) -> Option<i32> {
+///
+/// The provider sends `i64` slot numbers while the engine horizon is `i32`,
+/// so every translation is checked instead of truncated.
+fn update_slot_epoch_offset(state: &AppState, slot_0: i64) -> Result<i32, String> {
     let mut offset = state.slot_epoch_offset.lock().unwrap();
-    if offset.is_none() {
-        // TODO: change every i32 into i64 to avoid these issues... or every i64 in i32, but Python sends everything as i64
-        *offset = Some((slot_0 - state.shared_state.get_current_slot() as i64) as i32);
-        tracing::info!("Slot epoch offset set to {}", offset.unwrap());
+    if let Some(existing) = *offset {
+        return Ok(existing);
     }
-    return offset.clone();
+    let engine_slot = i64::from(state.shared_state.get_current_slot());
+    let learned = slot_0
+        .checked_sub(engine_slot)
+        .and_then(|difference| i32::try_from(difference).ok())
+        .ok_or_else(|| format!("provider slot {slot_0} is outside the supported slot range"))?;
+    *offset = Some(learned);
+    tracing::info!("Slot epoch offset set to {learned}");
+    Ok(learned)
+}
+
+/// Translate a provider slot number to an engine slot, or `None` when the
+/// result does not fit the engine's `i32` slot range.
+fn to_engine_slot(provider_slot: i64, offset: i32) -> Option<i32> {
+    provider_slot
+        .checked_sub(i64::from(offset))
+        .and_then(|slot| i32::try_from(slot).ok())
 }
 
 /// `GET /v1/carbon-forecast` — the shared forecast indexed by engine slot.
@@ -1058,7 +1091,7 @@ pub async fn stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
 
     // Archive and live rows overlap between append and eviction. Count an ID
     // only once, preferring the live lifecycle state during that interval.
-    for r in read_archived_requests(&state)? {
+    for r in read_archived_requests(&state).await? {
         if live_request_ids.contains(&r.request.request_id) {
             continue;
         }
@@ -1163,7 +1196,7 @@ pub async fn get_assignments(
     // If `from` is beyond the watermark, skip opening/scanning the file.
     let archive_to = to.min(state.shared_state.get_settled_through_slot());
     let archived = if from <= archive_to {
-        read_archived_assignments(&state, from, archive_to)?
+        read_archived_assignments(&state, from, archive_to).await?
     } else {
         Vec::new()
     };
@@ -1175,19 +1208,19 @@ pub async fn get_assignments(
             query
                 .flavour
                 .as_ref()
-                .map_or(true, |flavour| &assignment.flavour_name == flavour)
+                .is_none_or(|flavour| &assignment.flavour_name == flavour)
         })
         .map(assignment_item)
         .map(|item| (item.request_id, item))
         .collect();
     for item in archived {
-        let matches_profile = profile.as_ref().map_or(true, |profile| {
-            item.qos_profile_id == profile.profile_id.to_string()
-        });
+        let matches_profile = profile
+            .as_ref()
+            .is_none_or(|profile| item.qos_profile_id == profile.profile_id.to_string());
         let matches_flavour = query
             .flavour
             .as_ref()
-            .map_or(true, |flavour| &item.flavour_name == flavour);
+            .is_none_or(|flavour| &item.flavour_name == flavour);
         if matches_profile && matches_flavour {
             by_id.entry(item.request_id).or_insert(item);
         }
@@ -1214,28 +1247,44 @@ fn assignment_item(assignment: Assignment) -> AssignmentItem {
     }
 }
 
-fn read_archived_assignments(
+/// Run a synchronous archive scan on Tokio's blocking pool.
+///
+/// The archive is a JSONL file read line by line; doing that on an async
+/// worker thread would stall every other request while a large history loads.
+async fn read_archive_blocking<T, F>(archive: Arc<RequestArchive>, read: F) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&RequestArchive) -> std::io::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || read(&archive))
+        .await
+        .map_err(|join_error| std::io::Error::other(join_error.to_string()))?
+}
+
+async fn read_archived_assignments(
     state: &AppState,
     from_slot: i32,
     to_slot: i32,
 ) -> Result<Vec<AssignmentItem>, ApiError> {
-    let Some(archive) = state.request_archive.as_ref() else {
+    let Some(archive) = state.request_archive.clone() else {
         return Ok(Vec::new());
     };
-    archive
-        .read_assignments_in_range(from_slot, to_slot)
-        .map_err(|error| {
-            tracing::error!(
-                from_slot,
-                to_slot,
-                %error,
-                "could not read archived assignment history"
-            );
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not read archived assignment history",
-            )
-        })
+    read_archive_blocking(archive, move |archive| {
+        archive.read_assignments_in_range(from_slot, to_slot)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(
+            from_slot,
+            to_slot,
+            %error,
+            "could not read archived assignment history"
+        );
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read archived assignment history",
+        )
+    })
 }
 
 /// `GET /v1/slots/:slot` — fine-grained breakdown and status for a specific time slot.
@@ -1295,7 +1344,7 @@ pub async fn get_slot_detail(
         .map(|assignment| (assignment.request_id, assignment))
         .collect();
     if _slot <= _state.shared_state.get_settled_through_slot() {
-        for assignment in read_archived_assignments(&_state, _slot, _slot)? {
+        for assignment in read_archived_assignments(&_state, _slot, _slot).await? {
             // A live row wins during the append-before-evict interval.
             assignments_by_id
                 .entry(assignment.request_id)
@@ -1373,7 +1422,7 @@ pub async fn get_cost_metrics(
             .filter(|(_, request)| {
                 selected_profile
                     .as_ref()
-                    .map_or(true, |profile| request.qos_profile_id == profile.profile_id)
+                    .is_none_or(|profile| request.qos_profile_id == profile.profile_id)
             })
             .map(|(request_id, request)| {
                 (
@@ -1401,7 +1450,7 @@ pub async fn get_cost_metrics(
         u64,
         (RequestStatus, f64, Option<f64>, Option<f64>, Option<f64>),
     > = HashMap::new();
-    let archived = read_archived_requests(&state)?;
+    let archived = read_archived_requests(&state).await?;
     for row in archived {
         if selected_profile
             .as_ref()
@@ -1462,10 +1511,10 @@ pub async fn get_cost_metrics(
             if let Some(carbon_cost) = (*actual_carbon).or(*assignment_cost) {
                 current_actual_carbon_cost += carbon_cost;
             }
-        } else if *status != RequestStatus::Failed {
-            if let Some(carbon_cost) = assignment_cost {
-                forecasted_pending_carbon_cost += *carbon_cost;
-            }
+        } else if *status != RequestStatus::Failed
+            && let Some(carbon_cost) = assignment_cost
+        {
+            forecasted_pending_carbon_cost += *carbon_cost;
         }
     }
 
@@ -1620,7 +1669,7 @@ pub async fn submit_request(
         *state.slot_epoch_offset.lock().unwrap(),
     ) {
         (Some(global), Some(offset)) => {
-            let engine = global - offset;
+            let engine = global.saturating_sub(offset);
             if engine < 0 || engine >= state.scheduler.total_slots {
                 tracing::warn!(
                     global,
@@ -1630,7 +1679,7 @@ pub async fn submit_request(
                 );
                 current_slot
             } else {
-                engine as i32
+                engine
             }
         }
         _ => current_slot, // offset not yet known, or client didn't send it
@@ -1811,7 +1860,7 @@ pub async fn get_request_status(
                 (status, error, baseline_carbon_cost, qos_profile_id, None)
             }
             None => {
-                let archived = read_archived_requests(&state)?;
+                let archived = read_archived_requests(&state).await?;
                 let row = archived
                     .iter()
                     .find(|row| row.request.request_id == request_id)
@@ -1937,7 +1986,7 @@ pub async fn list_request_statuses(
         )
         .collect();
 
-    let archived_rows = read_archived_requests(&state)?;
+    let archived_rows = read_archived_requests(&state).await?;
     let mut by_id: HashMap<u64, TrackedRequestResponse> = archived_rows
         .into_iter()
         .map(|row| (row.request.request_id, row.request))
@@ -1959,18 +2008,20 @@ pub async fn list_request_statuses(
 /// disabled; those instances have no archived history. In production, archive
 /// read failures must be surfaced rather than silently returning incomplete
 /// results.
-fn read_archived_requests(state: &AppState) -> Result<Vec<ArchivedRequest>, ApiError> {
-    let Some(archive) = state.request_archive.as_ref() else {
+async fn read_archived_requests(state: &AppState) -> Result<Vec<ArchivedRequest>, ApiError> {
+    let Some(archive) = state.request_archive.clone() else {
         return Ok(Vec::new());
     };
 
-    archive.read_all().map_err(|error| {
-        tracing::error!(%error, "could not read request archive");
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read archived request history",
-        )
-    })
+    read_archive_blocking(archive, |archive| archive.read_all())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "could not read request archive");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not read archived request history",
+            )
+        })
 }
 
 /// `POST /v1/callback/{id}` — result callback from the executor.
@@ -2187,51 +2238,57 @@ mod tests {
     }
 
     #[test]
-    fn relative_deadline_uses_future_arrival_slot_as_its_base() {
-        // CarbonShift may still be at K=10 when this request arrives for K+1=11.
-        // Six ten-second slots of slack must end at K+7=17, not K+6=16.
-        assert_eq!(deadline_slot_from_slack(11, 60.0, 10.0, 100), 17);
+    fn relative_deadline_boundaries() {
+        // (arrival slot, slack seconds, slot seconds, horizon) -> deadline.
+        // CarbonShift may still be at K=10 when a request arrives for K+1=11:
+        // six ten-second slots of slack must end at 17, not 16.
+        for (arrival, slack, slot_secs, horizon, expected) in [
+            (11, 60.0, 10.0, 100, 17),
+            (10, 60.0, 10.0, 100, 16),
+            (11, 0.0, 10.0, 100, 12),  // minimum of one slot
+            (11, 61.0, 10.0, 100, 18), // rounds up
+            (95, 60.0, 10.0, 100, 99), // clamped to the horizon
+        ] {
+            assert_eq!(
+                deadline_slot_from_slack(arrival, slack, slot_secs, horizon),
+                expected,
+                "arrival={arrival} slack={slack}"
+            );
+        }
     }
 
     #[test]
-    fn relative_deadline_keeps_current_slot_behavior_without_future_arrival() {
-        // Ordinary requests resolve arrival_slot to current_slot, so their
-        // deadline remains current_slot plus the rounded-up slack.
-        assert_eq!(deadline_slot_from_slack(10, 60.0, 10.0, 100), 16);
+    fn provider_slots_translate_without_truncation() {
+        assert_eq!(to_engine_slot(1_000_005, 1_000_000), Some(5));
+        assert_eq!(to_engine_slot(3, 5), Some(-2));
+        // A provider slot beyond i32 must be rejected, not wrapped.
+        assert_eq!(to_engine_slot(i64::from(i32::MAX) + 10, 0), None);
+        assert_eq!(to_engine_slot(i64::MIN, 1), None);
     }
 
     #[test]
-    fn relative_deadline_rounds_up_minimizes_to_one_slot_and_clamps_to_horizon() {
-        assert_eq!(deadline_slot_from_slack(11, 0.0, 10.0, 100), 12);
-        assert_eq!(deadline_slot_from_slack(11, 61.0, 10.0, 100), 18);
-        assert_eq!(deadline_slot_from_slack(95, 60.0, 10.0, 100), 99);
-    }
-
-    #[test]
-    fn rejects_non_http_scheme() {
-        assert!(validate_callback_url("ftp://example.com/cb", false).is_err());
-    }
-
-    #[test]
-    fn rejects_loopback_by_default() {
-        assert!(validate_callback_url("http://127.0.0.1:9000/cb", false).is_err());
-        assert!(validate_callback_url("http://[::1]:9000/cb", false).is_err());
-    }
-
-    #[test]
-    fn rejects_private_ip_by_default() {
-        assert!(validate_callback_url("http://10.0.0.5:9000/cb", false).is_err());
-        assert!(validate_callback_url("http://192.168.1.5:9000/cb", false).is_err());
-    }
-
-    #[test]
-    fn allows_private_ip_when_flag_set() {
-        assert!(validate_callback_url("http://127.0.0.1:9000/cb", true).is_ok());
-    }
-
-    #[test]
-    fn allows_public_hostname() {
-        assert!(validate_callback_url("https://example.com/cb", false).is_ok());
+    fn callback_url_policy() {
+        // (url, allow_private, accepted)
+        for (url, allow_private, accepted) in [
+            ("ftp://example.com/cb", false, false),
+            ("http://127.0.0.1:9000/cb", false, false),
+            ("http://[::1]:9000/cb", false, false),
+            ("http://10.0.0.5:9000/cb", false, false),
+            ("http://192.168.1.5:9000/cb", false, false),
+            ("http://169.254.169.254/latest", false, false),
+            ("http://[fd00::1]:9000/cb", false, false),
+            ("http://[fe80::1]:9000/cb", false, false),
+            ("http://[::ffff:10.0.0.5]:9000/cb", false, false),
+            ("http://127.0.0.1:9000/cb", true, true),
+            ("https://example.com/cb", false, true),
+            ("http://[2001:db8::1]/cb", false, true),
+        ] {
+            assert_eq!(
+                validate_callback_url(url, allow_private).is_ok(),
+                accepted,
+                "{url} allow_private={allow_private}"
+            );
+        }
     }
 
     #[test]

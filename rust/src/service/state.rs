@@ -186,7 +186,7 @@ pub struct ServiceConfig {
     /// Fraction of `Config::total_slots` used (by wall-clock elapsed time)
     /// beyond which `GET /ready` starts returning 503, signalling an
     /// orchestrator to roll a replacement instance before the horizon is
-    /// exhausted (see PLAN_SERVICE.md Fase 6).
+    /// exhausted (see notes/PROJECT_DOCUMENTATION.md).
     pub horizon_ready_threshold: f64,
     /// How often the dispatcher polls for newly-committed assignments ready
     /// to send to the executor. Lower this (e.g. to 10-20ms) for snappier
@@ -400,6 +400,22 @@ pub struct AppState {
     next_id: Arc<AtomicU64>,
 }
 
+/// Outbound HTTP client shared by executor dispatch and caller callbacks.
+///
+/// It never follows redirects: the callback URL is validated once at
+/// submission, and following a redirect would let a validated public URL
+/// bounce the service to an address that validation would have refused. The
+/// timeouts keep a stalled peer from pinning the dispatcher loop (which would
+/// also stall `close-slot`) or from accumulating detached callback tasks.
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("static HTTP client configuration is valid")
+}
+
 impl AppState {
     pub fn new(
         shared_state: SharedState,
@@ -494,7 +510,7 @@ impl AppState {
             profile_metrics_logger,
             request_archive,
             archive_sweep_notify: Arc::new(Notify::new()),
-            http: reqwest::Client::new(),
+            http: build_http_client(),
             service_cfg: Arc::new(service_cfg),
             tracked: Arc::new(Mutex::new(HashMap::new())),
             carbon_forecast,

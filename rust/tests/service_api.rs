@@ -289,42 +289,91 @@ async fn provider_announce_sets_the_utc_slot_time_anchor() {
     );
 }
 
+/// Every credential-protected route must reject a missing or wrong credential,
+/// and a credential for the *other* audience, while an unprotected route stays
+/// open. A route added to the wrong router group fails here.
 #[tokio::test]
-async fn api_key_required_when_configured() {
+async fn protected_routes_enforce_their_own_credential_only() {
     let mut svc_cfg = test_service_cfg();
-    svc_cfg.api_key = Some("secret".to_string());
+    svc_cfg.api_key = Some("caller-key".to_string());
+    svc_cfg.executor_token = Some("executor-tok".to_string());
     let app = build_router(test_state(svc_cfg));
 
-    let no_key = json_request("POST", "/v1/requests", r#"{"deadline_seconds": 5}"#);
-    let resp = app.clone().oneshot(no_key).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    const CALLER: &str = "x-api-key";
+    const EXECUTOR: &str = "x-executor-token";
+    // (method, uri, body, credential header, valid value)
+    let protected = [
+        (
+            "POST",
+            "/v1/requests",
+            r#"{"deadline_seconds": 5}"#,
+            CALLER,
+            "caller-key",
+        ),
+        ("GET", "/v1/requests", "", CALLER, "caller-key"),
+        ("GET", "/v1/requests/1", "", CALLER, "caller-key"),
+        ("POST", "/v1/profiles", "{}", CALLER, "caller-key"),
+        ("GET", "/v1/profiles", "", CALLER, "caller-key"),
+        ("GET", "/v1/profiles/p", "", CALLER, "caller-key"),
+        (
+            "PUT",
+            "/v1/admin/capacity-tiers",
+            "[]",
+            CALLER,
+            "caller-key",
+        ),
+        (
+            "POST",
+            "/v1/callback/1",
+            r#"{"success": true, "result": {}}"#,
+            EXECUTOR,
+            "executor-tok",
+        ),
+    ];
+    let send = |method: &str, uri: &str, body: &str, header: Option<(&str, &str)>| {
+        let app = app.clone();
+        let mut request = json_request(method, uri, body);
+        if let Some((name, value)) = header {
+            request.headers_mut().insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
 
-    let mut with_key = json_request("POST", "/v1/requests", r#"{"deadline_seconds": 5}"#);
-    with_key
-        .headers_mut()
-        .insert("x-api-key", "secret".parse().unwrap());
-    let resp = app.oneshot(with_key).await.unwrap();
-    assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
-}
+    for (method, uri, body, header, valid) in protected {
+        let other_header = if header == CALLER { EXECUTOR } else { CALLER };
+        let other_value = if header == CALLER {
+            "executor-tok"
+        } else {
+            "caller-key"
+        };
+        for (label, credential) in [
+            ("no credential", None),
+            ("wrong credential", Some((header, "wrong"))),
+            (
+                "the other audience's credential",
+                Some((other_header, other_value)),
+            ),
+        ] {
+            assert_eq!(
+                send(method, uri, body, credential).await,
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} with {label}"
+            );
+        }
+        assert_ne!(
+            send(method, uri, body, Some((header, valid))).await,
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri} with its own valid credential"
+        );
+    }
 
-#[tokio::test]
-async fn executor_token_required_when_configured() {
-    let mut svc_cfg = test_service_cfg();
-    svc_cfg.executor_token = Some("tok".to_string());
-    let app = build_router(test_state(svc_cfg));
-
-    let body = r#"{"success": true, "result": {}}"#;
-    let no_token = json_request("POST", "/v1/callback/1", body);
-    let resp = app.clone().oneshot(no_token).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-
-    let mut with_token = json_request("POST", "/v1/callback/1", body);
-    with_token
-        .headers_mut()
-        .insert("x-executor-token", "tok".parse().unwrap());
-    let resp = app.oneshot(with_token).await.unwrap();
-    // Wrong request id (never submitted) but past the auth gate -> 404, not 401.
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    // Read-only operational endpoints stay open without credentials.
+    for uri in ["/health", "/ready", "/v1/stats", "/v1/horizon"] {
+        assert_eq!(send("GET", uri, "", None).await, StatusCode::OK, "{uri}");
+    }
 }
 
 #[tokio::test]
@@ -2620,7 +2669,7 @@ async fn fine_grained_monitoring_endpoints_work() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(&format!("/v1/slots/{scheduled_slot}"))
+                .uri(format!("/v1/slots/{scheduled_slot}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2659,7 +2708,7 @@ async fn fine_grained_monitoring_endpoints_work() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let err_hist = json_body(resp).await;
-    assert!(err_hist["slots"].as_array().unwrap().len() >= 1);
+    assert!(!err_hist["slots"].as_array().unwrap().is_empty());
 
     scheduler.stop();
 }

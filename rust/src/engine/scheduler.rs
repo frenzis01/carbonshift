@@ -84,10 +84,11 @@ impl SchedulerStats {
             active_workers_before as f64 * now.duration_since(last_change).as_secs_f64();
         if active_workers_before == 0 && active_workers_after > 0 {
             self.worker_busy_started_at = Some(now);
-        } else if active_workers_before > 0 && active_workers_after == 0 {
-            if let Some(started_at) = self.worker_busy_started_at.take() {
-                self.worker_busy_time_secs += now.duration_since(started_at).as_secs_f64();
-            }
+        } else if active_workers_before > 0
+            && active_workers_after == 0
+            && let Some(started_at) = self.worker_busy_started_at.take()
+        {
+            self.worker_busy_time_secs += now.duration_since(started_at).as_secs_f64();
         }
         self.last_worker_count_change = Some(now);
     }
@@ -386,7 +387,6 @@ impl BatchScheduler {
         // policy. For the live service this is idempotent with AppState::new.
         shared_state.initialize_capacity_tiers(cfg.capacity_tiers.clone());
         let solver_registry = Arc::new(build_solver_registry(&cfg));
-        let carbon_forecast = carbon_forecast;
 
         Self {
             shared_state,
@@ -973,7 +973,6 @@ fn dispatch_batch_workers(
         let ml = ml.clone();
         let running = running.clone();
         let scheduler_thread = scheduler_thread.clone();
-        let timeout_flush_after_ms = timeout_flush_after_ms;
         std::thread::spawn(move || {
             batch_worker_loop(
                 slot,
