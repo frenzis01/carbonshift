@@ -408,8 +408,9 @@ impl<A: SolverAlgorithm> SolverRuntime for TypedSolverRuntime<A> {
             .remove(&id)
             .ok_or(SolverError::UnknownProposal(id))?;
 
+        // `merge` cannot fail: unknown proposals and a poisoned lock were
+        // already reported above, so there is nothing left to propagate.
         self.algorithm.merge(&mut data.state, delta, &report);
-        // TODO: is this Ok(()) ok?
         Ok(())
     }
 

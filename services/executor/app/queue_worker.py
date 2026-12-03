@@ -281,8 +281,10 @@ class JobQueue:
             if body.slot_start_utc is None:
                 logger.error("slot_start_utc is None for announce kind")
                 raise ValueError("slot_start_utc must be provided for announce kind")
-            # TODO: This will still apply floor_to_slot internally using the slot_minutes configured 
-            # for the virtual clock. Is it ok? When is slot_minutes set?
+            # force_set stores the announced instant as-is. Flooring to a slot
+            # happens only when the clock is constructed, from
+            # EXECUTOR_SLOT_MINUTES, and the provider announces a slot start
+            # that is already on the shared slot grid.
             self._clock.force_set(datetime.fromisoformat(body.slot_start_utc))
             new_now = self._clock.now()
         else:

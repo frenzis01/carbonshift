@@ -631,10 +631,8 @@ pub async fn advance_slot(
             "MANUAL_CLOCK is not enabled on this instance",
         ));
     }
-    // TODO: too much slot naming here... evaluate if it's possible to simplify.
-
     // Fail loudly if we cannot set the offset.
-    let Some(body_current_slot) = body.current_slot else {
+    let Some(provider_slot) = body.current_slot else {
         tracing::error!("Current slot is not provided in the request body");
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -661,15 +659,14 @@ pub async fn advance_slot(
     // The provider uses global slot numbers while the engine uses a local
     // horizon beginning at zero. Learn their fixed offset on the first call,
     // then translate every later provider slot through it.
-    let slot_epoch_offset = update_slot_epoch_offset(&state, body_current_slot)
+    let slot_epoch_offset = update_slot_epoch_offset(&state, provider_slot)
         .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    let target_engine_slot =
-        to_engine_slot(body_current_slot, slot_epoch_offset).ok_or_else(|| {
-            api_error(
-                StatusCode::CONFLICT,
-                "provider slot is outside the engine range",
-            )
-        })?;
+    let target_slot = to_engine_slot(provider_slot, slot_epoch_offset).ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "provider slot is outside the engine range",
+        )
+    })?;
     if let Some(slot_start_utc) = &body.slot_start_utc {
         let boundary = chrono::DateTime::parse_from_rfc3339(slot_start_utc)
             .map_err(|error| {
@@ -680,22 +677,19 @@ pub async fn advance_slot(
             })?
             .with_timezone(&chrono::Utc);
         state
-            .set_slot_time_anchor(target_engine_slot, boundary.into())
+            .set_slot_time_anchor(target_slot, boundary.into())
             .map_err(|error| api_error(StatusCode::BAD_REQUEST, &error))?;
     }
-
-    // init here
 
     // The first provider message is an announce, not a rollover: it aligns
     // provider/engine numbering and supplies current readings without moving
     // the engine clock a second time.
     if body.kind == "announce" {
         // Sync: the engine is already at the target (0). Do NOT advance. We only update the forecast
-        // debug_assert_eq!(state.shared_state.get_current_slot() as i64, target_engine_slot);
-        if state.shared_state.get_current_slot() != target_engine_slot {
+        if state.shared_state.get_current_slot() != target_slot {
             tracing::warn!(
                 current_slot = state.shared_state.get_current_slot(),
-                target_engine_slot,
+                target_slot,
                 "engine slot does not match the target slot on announce"
             );
             // fail loudly
@@ -705,27 +699,27 @@ pub async fn advance_slot(
             ));
         }
     } else {
-        println!(
-            "[Service] Advancing to new slot: {current_slot} -> {target_engine_slot} (global: {body_current_slot})",
-            current_slot = state.shared_state.get_current_slot(),
-            target_engine_slot = target_engine_slot,
-            body_current_slot = body_current_slot
+        tracing::debug!(
+            from = state.shared_state.get_current_slot(),
+            to = target_slot,
+            provider_slot,
+            "advancing the engine slot"
         );
         let new_slot = crate::engine::scheduler::advance_to_next_slot(
             &state.shared_state,
             state.scheduler.total_slots,
             state.scheduler.effective_slot_duration_secs,
         );
-        if new_slot != target_engine_slot {
+        if new_slot != target_slot {
             tracing::warn!(
                 new_slot,
-                target_engine_slot,
+                target_slot,
                 "engine slot disagrees with the announced slot"
             );
         }
     }
 
-    let curr_slot = state.shared_state.get_current_slot();
+    let current_slot = state.shared_state.get_current_slot();
 
     // Keep measured current-slot intensity separate from forecast values.
     // Callback correction can then reprice completed work without destroying
@@ -734,20 +728,26 @@ pub async fn advance_slot(
         // Set actual carbon intensity for the current slot, so that we can adjust
         // in executor callbacks the carbon intensity and the carbon cost.
 
-        // assert, just for safety that observed.slot is the current slot
-        if target_engine_slot != observed.slot as i32 {
-            tracing::warn!("Observed slot does not match the current slot");
+        // The reading must belong to the slot being entered. Both numbers
+        // are compared in the engine's local slot space.
+        if to_engine_slot(observed.slot, slot_epoch_offset) != Some(target_slot) {
+            tracing::warn!(
+                observed_slot = observed.slot,
+                target_slot,
+                "observed reading does not belong to the slot being entered"
+            );
         }
         state
             .actual_carbon_intensity
             .lock()
             .unwrap()
-            .insert(target_engine_slot, observed.actual);
-        // Since we already know the actual carbon intensity for the current slot
-        // we use the actual value for such slot for the scheduler to decide
-        // However we cannot overwrite here the forecast for the current slot,
-        // since it would silently drop the correction we do later on between forecast/actual values,
-        // TODO: allow the scheduler to have access to the real value ONLY for the current slot.
+            .insert(target_slot, observed.actual);
+        // The scheduler may plan the current slot with the measured value,
+        // but the shared forecast is left untouched: the executor-callback
+        // correction is the ratio actual/forecast and needs the original.
+        state
+            .shared_state
+            .set_observed_intensity(target_slot, observed.actual);
     }
 
     // Convert provider slot indices to local engine indices and update only
@@ -777,7 +777,7 @@ pub async fn advance_slot(
     // dispatch have had a chance to finish. Execution callbacks are drained
     // separately by `close_slot`, not by this clock-advance endpoint.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    // Wait until all pending requests are solved and any request due at or before curr_slot
+    // Wait until all pending requests are solved and any request due at or before current_slot
     // has been dispatched to the executor.
     loop {
         let dispatchable_request_ids: HashSet<u64> = {
@@ -795,7 +795,7 @@ pub async fn advance_slot(
         };
         let due_assignments = state
             .shared_state
-            .assignments_for_ids_due_by(&dispatchable_request_ids, curr_slot);
+            .assignments_for_ids_due_by(&dispatchable_request_ids, current_slot);
         let still_dispatching =
             state.shared_state.get_pending_count() > 0 || !due_assignments.is_empty();
         if !still_dispatching || tokio::time::Instant::now() >= deadline {
@@ -804,7 +804,7 @@ pub async fn advance_slot(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    Ok(Json(serde_json::json!({ "current_slot": curr_slot })))
+    Ok(Json(serde_json::json!({ "current_slot": current_slot })))
 }
 
 /// `POST /v1/admin/close-slot` — synchronously close the provider's active slot.
@@ -1712,8 +1712,7 @@ pub async fn submit_request(
     )
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
 
-    // TODO: remove this debug print
-    println!("[Service] Submitted request ID: {}", request_id);
+    tracing::debug!(request_id, "request admitted");
 
     // The engine's solver runs on standard threads. Poll asynchronously so
     // this handler yields to Tokio while waiting; timeout returns 202 but does
@@ -1728,12 +1727,11 @@ pub async fn submit_request(
             if let Some(t) = state.tracked.lock().unwrap().get_mut(&request_id) {
                 mark_request_scheduled_if_pending(t);
             }
-            // TODO: remove this debug print
-            println!(
-                "[Service] Request ID {} scheduled at slot {} / {current_slot}",
+            tracing::debug!(
                 request_id,
-                assignment.scheduled_slot,
-                current_slot = state.shared_state.get_current_slot()
+                scheduled_slot = assignment.scheduled_slot,
+                current_slot = state.shared_state.get_current_slot(),
+                "request scheduled"
             );
             return Ok((
                 StatusCode::OK,
@@ -2074,14 +2072,12 @@ pub async fn executor_callback(
     // Executor feedback corrects predictions in place; absent optional
     // measurements leave the corresponding forecast estimate unchanged.
     if let Some(actual_error) = body.result.get("actual_error_pct").and_then(|v| v.as_f64()) {
-        // TODO: remove
-        // For auditing purposes, we log the diff between the predicted and actual error.
-        let predicted_err = state.shared_state.get_error_for_assignment(request_id);
-        tracing::info!(
-            "Request {}: predicted vs actual error: {:?} vs {:?}",
+        // Audit trail: how far the prediction was from the measurement.
+        tracing::debug!(
             request_id,
-            predicted_err,
-            actual_error
+            predicted_error = ?state.shared_state.get_error_for_assignment(request_id),
+            actual_error,
+            "executor reported the actual error"
         );
 
         // Correct the assignment error with the actual error reported by the executor.

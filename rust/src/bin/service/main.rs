@@ -149,7 +149,8 @@ async fn main() {
 
     let shared_state = SharedState::new();
     let carbon_forecast = carbonshift_rs::engine::scheduler::generate_carbon_intensity_forecast(
-        // TODO: remove hardcoded total_slots super high value
+        // Placeholder forecast over the configured horizon (`TOTAL_SLOTS`);
+        // the provider overwrites it with real values on every advance-slot.
         cfg.total_slots as usize,
         12,
         26,

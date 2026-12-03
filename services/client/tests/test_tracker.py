@@ -174,7 +174,7 @@ def test_summary_overall_aggregates_across_task_flavour_groups(tmp_path):
     overall = tracker.summary()["overall"]
     assert overall["count"] == 2
     assert overall["completed"] == 2
-    assert overall["carbon_cost"]["avg"] == 2.0  # (1.0 + 3.0) / 2, across both flavours
+    assert overall["carbon_cost"] == 4.0  # a total (1.0 + 3.0) across both flavours, not an average
 
 
 def test_summary_aggregates_carbon_saving_by_total_baseline_cost(tmp_path):
@@ -188,7 +188,7 @@ def test_summary_aggregates_carbon_saving_by_total_baseline_cost(tmp_path):
 
     overall = tracker.summary()["overall"]
     # total baseline = 5.0, total cost = 4.0, so overall saving = (5 - 4)/5 * 100 = 20.0%
-    assert overall["carbon_saving_pct"]["avg"] == 20.0
+    assert overall["carbon_saving_pct"] == 20.0
 
 
 def test_to_dict_computes_carbon_saving_pct(tmp_path):
@@ -228,11 +228,11 @@ def test_summary_and_progress_aggregate_actual_carbon_savings(tmp_path):
     summary = tracker.summary()
     overall = summary["overall"]
     # Predicted saving: total_cost=4.0, total_baseline=5.0 -> (5-4)/5 = 20%
-    assert overall["carbon_saving_pct"]["avg"] == 20.0
+    assert overall["carbon_saving_pct"] == 20.0
     # Actual saving: total_actual_cost=2.5, total_actual_baseline=5.0 -> (5-2.5)/5 = 50%
-    assert overall["actual_carbon_saving_pct"]["avg"] == 50.0
-    assert overall["actual_carbon_cost"]["avg"] == 1.25
-    assert overall["actual_baseline_carbon_cost"]["avg"] == 2.5
+    assert overall["actual_carbon_saving_pct"] == 50.0
+    assert overall["actual_carbon_cost"] == 2.5
+    assert overall["actual_baseline_carbon_cost"] == 5.0
 
     prog = tracker.progress()
     assert prog["avg_carbon_saving_pct"] == 20.0
@@ -278,8 +278,8 @@ def test_summary_includes_execution_time_and_carbon_saving_stats(tmp_path):
     group = summary["by_task_flavour"]["text_generation/Fast"]
     assert group["execution_time_sec"]["avg"] == 2.0
     assert group["baseline_execution_time_sec"]["avg"] == 4.0
-    assert group["baseline_carbon_cost"]["avg"] == 3.0
-    assert group["carbon_saving_pct"]["avg"] == 50.0
+    assert group["baseline_carbon_cost"] == 3.0
+    assert group["carbon_saving_pct"] == 50.0
 
 
 def test_progress_reports_counts_and_averages(tmp_path):

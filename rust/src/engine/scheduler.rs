@@ -1216,6 +1216,20 @@ fn batch_worker_entry(
         }
     };
 
+    // The measured intensity of the slot being entered is known before the
+    // forecast for it ever is. Planning uses it for that slot only; commit
+    // below still prices with the unmodified forecast, because the executor
+    // callback later corrects costs by actual/forecast and must not see the
+    // correction already applied.
+    let mut solve_input = solve_input;
+    if let Some(observed) = shared_state.observed_intensity_for(slot)
+        && let Some(planned) = usize::try_from(slot)
+            .ok()
+            .and_then(|index| solve_input.carbon_forecast.get_mut(index))
+    {
+        *planned = observed;
+    }
+
     let scope = SolverScope {
         profile_id: profile_id.clone(),
         total_slots,

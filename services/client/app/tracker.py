@@ -160,8 +160,7 @@ class RequestTracker:
 
     def on_callback(self, request_id: str, success: bool, result: Optional[dict[str, Any]],
                      error: Optional[str], actual_carbon_cost: Optional[float] = None,
-                     actual_baseline_carbon_cost: Optional[float] = None, 
-                    #  TODO FIX
+                     actual_baseline_carbon_cost: Optional[float] = None,
                      execution_time_sec: Optional[float] = None,
                      baseline_execution_time_sec: Optional[float] = None,
                      ) -> bool:
@@ -299,9 +298,7 @@ class RequestTracker:
             i["actual_baseline_carbon_cost"] if i.get("actual_baseline_carbon_cost") is not None else i["baseline_carbon_cost"]
             for i in its if (i.get("actual_baseline_carbon_cost") is not None or i.get("baseline_carbon_cost") is not None)
         ]
-        
-        # TODO: make carbon a sum and not an average
-        
+
         # compute average of actual error percentage
         # assume it to be present
         actual_error_pct = [

@@ -361,9 +361,11 @@ struct Inner {
     assignments: HashMap<u64, Assignment>,
     /// Index - Assignment IDs grouped by slot and profile.
     assignment_ids_by_slot_profile: AssignmentIdsBySlotProfile,
-    /// Current time slot (updated by the scheduler loop).
-    current_slot: i32, // TODO: consider changing to i64 to match other slot representations...
-    // Probably won't use 64 bit slots in practice...
+    /// Current time slot (updated by the scheduler loop): the local engine slot, an index into the finite planning horizon
+    /// (`0..total_slots`). It is `i32` like every other engine slot; the
+    /// provider's global `i64` numbers are translated once at the service
+    /// boundary (see `service::handlers::to_engine_slot`).
+    current_slot: i32,
     /// Cumulative statistics (never reset by archiving).
     total_received: u64,
     total_scheduled: u64,
@@ -751,6 +753,11 @@ pub struct SharedState {
     /// Slot whose client submissions have closed and whose partial batch must
     /// be flushed without advancing the manual clock.
     flush_requested_slot: Arc<AtomicI32>,
+    /// Measured grid intensity of the slot the engine has just entered, if a
+    /// provider reported one. Only the latest reading is kept: it is a
+    /// planning input for that single slot, not history (executor-callback
+    /// correction keeps its own per-slot record in the service layer).
+    observed_intensity: Arc<Mutex<Option<(i32, f64)>>>,
 }
 
 impl SharedState {
@@ -763,6 +770,25 @@ impl SharedState {
             generator_processed_slot: Arc::new(AtomicI32::new(-1)),
             settled_through_slot: Arc::new(AtomicI32::new(-1)),
             flush_requested_slot: Arc::new(AtomicI32::new(-1)),
+            observed_intensity: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Record the measured carbon intensity of `slot`, replacing any earlier
+    /// reading. Non-finite or negative values are ignored: they could only
+    /// make the solver's prices meaningless.
+    pub fn set_observed_intensity(&self, slot: i32, intensity: f64) {
+        if intensity.is_finite() && intensity >= 0.0 {
+            *self.observed_intensity.lock().unwrap() = Some((slot, intensity));
+        }
+    }
+
+    /// The measured intensity for `slot`, only while it is still the slot the
+    /// reading belongs to. Planning for any other slot must use the forecast.
+    pub fn observed_intensity_for(&self, slot: i32) -> Option<f64> {
+        match *self.observed_intensity.lock().unwrap() {
+            Some((observed_slot, intensity)) if observed_slot == slot => Some(intensity),
+            _ => None,
         }
     }
 
@@ -1662,7 +1688,6 @@ impl SharedState {
     }
 
     /// Returns the error statistics for a given slot, including the number of assignments and the average error.
-    /// TODO: write tests
     pub fn get_slot_error_stats(&self, slot: i32) -> SlotErrorStats {
         let g = self.inner.lock().unwrap();
         g.global_slot_errors
@@ -2409,6 +2434,40 @@ mod tests {
         let empty = claim_with_replan(&state, &profile_id, Some(ReplanClaim { max_requests: 0 }));
         assert!(empty.requests.is_empty());
         assert!(empty.replanned.is_empty());
+    }
+
+    #[test]
+    fn observed_intensity_is_only_visible_for_its_own_slot_and_ignores_invalid_values() {
+        let state = SharedState::new();
+        assert_eq!(state.observed_intensity_for(3), None);
+
+        state.set_observed_intensity(3, 250.0);
+        assert_eq!(state.observed_intensity_for(3), Some(250.0));
+        assert_eq!(state.observed_intensity_for(4), None);
+
+        for invalid in [-1.0, f64::NAN, f64::INFINITY] {
+            state.set_observed_intensity(3, invalid);
+            assert_eq!(state.observed_intensity_for(3), Some(250.0), "{invalid}");
+        }
+        // A newer reading replaces the old one.
+        state.set_observed_intensity(4, 100.0);
+        assert_eq!(state.observed_intensity_for(3), None);
+        assert_eq!(state.observed_intensity_for(4), Some(100.0));
+    }
+
+    #[test]
+    fn slot_error_stats_report_sum_count_and_average_per_slot() {
+        let state = SharedState::new();
+        state.add_assignments(vec![
+            make_assignment(1, 2, 4.0),
+            make_assignment(2, 2, 8.0),
+            make_assignment(3, 5, 1.0),
+        ]);
+
+        let slot = state.get_slot_error_stats(2);
+        assert_eq!((slot.count, slot.error_sum, slot.average), (2, 12.0, 6.0));
+        let empty = state.get_slot_error_stats(9);
+        assert_eq!((empty.count, empty.error_sum, empty.average), (0, 0.0, 0.0));
     }
 
     #[test]

@@ -1139,3 +1139,94 @@ fn replanning_moves_an_earlier_assignment_to_free_a_cheap_position() {
     assert_eq!(run_two_batches_with_2f(false), (2, 1));
     assert_eq!(run_two_batches_with_2f(true), (3, 2));
 }
+
+/// Commit one request (arrival 0, deadline 1) with the 2F solver at slot 0,
+/// where the forecast is a flat 100 gCO2/kWh, after an optional observed
+/// reading for slot 0. Returns the scheduled slot and the committed cost.
+fn schedule_with_observed_intensity(observed_slot_zero: Option<f64>) -> (i32, f64) {
+    let config = make_config(|config| {
+        config.solver.solver_strategy = "2f".to_owned();
+        config.flavours = vec![Flavour {
+            name: "Accurate".to_owned(),
+            error: 0.0,
+            duration: 10.0,
+        }];
+        config.capacity_tiers = vec![crate::types::CapacityTier {
+            max_requests: None,
+            multiplier: 1.0,
+        }];
+    });
+    let mut contract = (*profile(
+        "observed-test",
+        "text_generation",
+        config.flavours.clone(),
+        4.0,
+    ))
+    .clone();
+    // One slot of look-ahead so the request may be placed in slot 0 or 1.
+    contract.error_window.future_slots = 1;
+    let contract = Arc::new(contract);
+    let profile_id = contract.profile_id.clone();
+    let shared_state = SharedState::new();
+    shared_state.initialize_capacity_tiers(config.capacity_tiers.clone());
+    shared_state.add_request(Request::new_for_qos_profile(1, 0, 1, contract));
+    if let Some(observed) = observed_slot_zero {
+        shared_state.set_observed_intensity(0, observed);
+    }
+    let window = ErrorWindowPolicy {
+        past_slots: 0,
+        future_slots: 1,
+        past_decay_slots: 0,
+    };
+    let claimed = shared_state
+        .claim_pending_requests_for_profile_with_snapshot(
+            &profile_id,
+            1,
+            config.total_slots,
+            &window,
+            None,
+        )
+        .unwrap();
+    let mutable = Arc::new(Mutex::new(SchedulerMutableState {
+        active_workers: 1,
+        active_batch_slots: BTreeMap::new(),
+        active_profiles: HashSet::new(),
+        last_infeasible: HashMap::new(),
+        last_dispatched_profile: None,
+        stats: SchedulerStats::default(),
+        solver_runtimes: HashMap::new(),
+        assignment_commit_observer: None,
+    }));
+    let outcome = batch_worker_entry(
+        0,
+        claimed.requests,
+        claimed.replanned,
+        claimed.snapshot,
+        &shared_state,
+        &config,
+        &build_solver_registry(&config),
+        &flat_forecast(config.total_slots, 100.0),
+        &mutable,
+        None,
+    );
+    assert!(matches!(outcome, BatchWorkerOutcome::Committed));
+    let assignment = shared_state.get_assignment(1).unwrap();
+    (assignment.scheduled_slot, assignment.carbon_cost)
+}
+
+#[test]
+fn solver_plans_the_current_slot_with_the_observed_intensity_but_commits_with_the_forecast() {
+    // Without a reading both slots cost the same and the earlier one wins.
+    let (slot, forecast_cost) = schedule_with_observed_intensity(None);
+    assert_eq!(slot, 0);
+
+    // A dirty observed reading moves the request to the clean slot 1.
+    assert_eq!(schedule_with_observed_intensity(Some(1000.0)).0, 1);
+
+    // A clean reading keeps it in slot 0. The committed cost is still priced
+    // from the forecast (100), not the reading (1), so the executor-callback
+    // ratio correction is applied exactly once.
+    let (slot, cost) = schedule_with_observed_intensity(Some(1.0));
+    assert_eq!(slot, 0);
+    assert_eq!(cost, forecast_cost);
+}

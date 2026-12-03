@@ -377,13 +377,13 @@ pub struct AppState {
     /// hypothetical baseline the same per-slot capacity-tier repricing an
     /// immediate/no-batching execution would have faced.
     pub baseline_slot_counts: Arc<Mutex<HashMap<i32, i64>>>,
-    // TODO: actually now we have the provider...
-    /// Real (not forecast) carbon intensity per slot, reported by the client
+    /// Real (not forecast) carbon intensity per slot, reported by the provider
     /// piggybacked on `POST /v1/admin/advance-slot` (see
-    /// `handlers::advance_slot`). Used only to correct already-committed
+    /// `handlers::advance_slot`). Used to correct already-committed
     /// `carbon_cost`/`baseline_carbon_cost` after the fact (see
-    /// `handlers::executor_callback`) — never fed back into the live DP
-    /// solver, which keeps planning against the original forecast.
+    /// `handlers::executor_callback`). The scheduler also plans the entered
+    /// slot with this value through `SharedState::set_observed_intensity`,
+    /// while the stored forecast stays untouched so this ratio keeps meaning.
     pub actual_carbon_intensity: Arc<Mutex<HashMap<i32, f64>>>,
 
     /// Offset from the provider's fixed-epoch global slot numbers to the local
