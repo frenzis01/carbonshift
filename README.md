@@ -112,6 +112,7 @@ The service reads its settings from environment variables. The ones that matter 
 
 Outbound calls (executor dispatch and caller callbacks) use a 5 s connect and 30 s total timeout and never follow redirects.
 The service always runs the scheduler defaults from `rust/src/engine/config.rs` (solver `dp`); choosing another solver for the live service is not exposed through the environment yet.
+Code navigation: [codebase guide](rust/CODEBASE_GUIDE.md).
 Solver-specific documentation: [2F algorithm](rust/TWO_F_ALGORITHM.md) and [2F mix search](rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
 
 ## Development and tests

@@ -5,6 +5,48 @@ The simulation battery generates deterministic scenarios and runs the Rust
 are separate from the client/emulation application; changing these options
 does not alter emulation plans or live service behavior.
 
+## Named experiments (`--test`)
+
+`experiments.py` holds one entry per row of the test table (indices `00`
+to `54`, plus `04b`). It sits on top of `multiple_runs.py`: running the script
+without arguments behaves exactly as before, driven by its constants and
+`battery_config.json`.
+
+```sh
+python tests/battery/multiple_runs.py --list                  # the catalogue
+python tests/battery/multiple_runs.py --test 21 --dry-run     # show the settings, run nothing
+python tests/battery/multiple_runs.py --test 21               # run it
+python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+python tests/battery/multiple_runs.py --test 30 --set pattern=PS --set phases.2f.online_batch_sizes=[100,200]
+python tests/battery/multiple_runs.py --test 30 --phase dp 2f # only some phases
+```
+
+* **Summary.** A summary of the key settings (patterns, flavours, ACO effort,
+  every scenario's threshold and capacity tiers, and each run's strategies,
+  batch sizes, parallelism and threshold) is printed before every execution.
+* **`--dry-run`.** Prints that summary and writes the `battery_config.json` each
+  run would use to a temporary folder (`/tmp/carbonshift_dryrun_*`, outside the
+  repository). Neither `battery_config.json` nor the results folder is touched.
+* **`--set key=value`.** Overrides an experiment field for one invocation.
+  Fields: `pattern` (`IP`, `PO`, `PS`, `FLAT`, `FLAT_FLAT`), `flavours` (`ABF`,
+  `A`), `tier_factors`, `thresholds`, `parallelism`, `aco_params`,
+  `replan_max_requests`, `repetitions`, and `phases.<phase>.<field>` for a
+  phase's strategies and batch sizes. Values are Python literals.
+* **Capacity tiers.** `tier_factors=(f1, f2)` sets the two caps as multiples of
+  each scenario's average load (`requests_per_slot`): up to `f1 x load` costs x1.0,
+  up to `f2 x load` costs x1.5, anything beyond x5.0. For test 21 and the
+  1500 req/slot scenario that is caps of 2250 and 3000.
+* **Result names.** The battery id prefix is `T<index>` (for example `T21`), so
+  result folders keep the names the notebooks parse.
+* **Tuned values.** Tests that say "best tuned settings" read the `BEST`
+  dictionary at the top of `experiments.py`; edit it there to change all of them.
+
+To add a test, add an entry to `EXPERIMENTS` in `experiments.py` (copy a similar
+one, or derive it with `dataclasses.replace`). To configure a one-off run
+without a catalogue entry, edit the constants in `multiple_runs.py` as before;
+`CAPACITY_TIER_FACTORS`, `ACO_N_ANTS` and `ACO_N_ITERATIONS` are there too
+(`None` leaves `battery_config.json` in charge).
+
 ## Request input patterns
 
 Set `input_pattern` on a scenario in `battery_config.json` to:

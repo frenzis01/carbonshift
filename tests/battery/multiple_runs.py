@@ -51,6 +51,16 @@ On Ctrl+C, the newly created folder for the interrupted run is removed unless
 its final result files show that the run completed. Earlier completed folders
 are left untouched.
 
+Named experiments (see experiments.py) can be applied on top of everything
+above without editing any constant:
+    python tests/battery/multiple_runs.py --list
+    python tests/battery/multiple_runs.py --test 21 --dry-run   # show, write nothing
+    python tests/battery/multiple_runs.py --test 21             # run it
+    python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+`--dry-run` prints the elected settings and writes the config each run would
+use to a temporary folder outside the repository; `battery_config.json` is not
+touched. A summary of the key settings is always printed before running.
+
 Usage (from the repository root):
     python tests/battery/multiple_runs.py
     python tests/battery/multiple_runs.py --phase dp 2f aco offline   # subset
@@ -65,6 +75,8 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
@@ -76,6 +88,7 @@ CONFIG_PATH = BATTERY_DIR / "battery_config.json"
 RUN_BATTERY_SCRIPT = BATTERY_DIR / "run_battery.py"
 
 sys.path.insert(0, str(BATTERY_DIR / "scenarios"))
+import experiments  # noqa: E402
 from scenario_io import (  # noqa: E402
     CARBON_INTENSITY_PATTERNS,
     CARBON_REQUEST_ALIGNMENTS,
@@ -222,6 +235,19 @@ _2F_KNOBS = [
     {**knobs, "replan_max_requests": REPLAN_MAX_REQUESTS}
     for knobs in _PARALLELISM_X_THRESHOLD
 ]
+
+# Optional settings that apply to EVERY run of every phase. `None` leaves
+# whatever battery_config.json already says. `--test` sets them from the chosen
+# experiment; set them here to configure a custom run by hand.
+#
+# Capacity-tier caps as multiples of each scenario's `requests_per_slot`, e.g.
+# (1.0, 1.75): up to 1x the average load costs x1.0, up to 1.75x costs x1.5,
+# anything beyond costs x5.0 (see CAPACITY_TIER_MULTIPLIERS).
+CAPACITY_TIER_FACTORS: tuple[float, float] | None = None
+CAPACITY_TIER_MULTIPLIERS = experiments.TIER_MULTIPLIERS
+# Ant-colony search effort for nshift (overrides battery_config.json).
+ACO_N_ANTS: int | None = None
+ACO_N_ITERATIONS: int | None = None
 
 PHASES: Dict[str, PhaseGrid] = {
     "dp": PhaseGrid("dp", DP_CONTENT, _PARALLELISM_X_THRESHOLD),
@@ -437,6 +463,86 @@ def _remove_interrupted_run_folder(
         shutil.rmtree(run_dir)
 
 
+def _global_knobs() -> Dict[str, Any]:
+    """Knobs that apply to every grid point (only those that are set)."""
+    knobs: Dict[str, Any] = {}
+    if CAPACITY_TIER_FACTORS is not None:
+        knobs["capacity_tier_factors"] = tuple(CAPACITY_TIER_FACTORS)
+    if ACO_N_ANTS is not None:
+        knobs["aco_n_ants"] = ACO_N_ANTS
+    if ACO_N_ITERATIONS is not None:
+        knobs["aco_n_iterations"] = ACO_N_ITERATIONS
+    return knobs
+
+
+def _tiers_from_factors(requests_per_slot: float, factors) -> List[Dict[str, Any]]:
+    """Three-tier ladder whose caps scale with the scenario's average load."""
+    first, second = factors
+    low, mid, high = CAPACITY_TIER_MULTIPLIERS
+    return [
+        {"max_requests": round(first * requests_per_slot), "multiplier": low},
+        {"max_requests": round(second * requests_per_slot), "multiplier": mid},
+        {"max_requests": None, "multiplier": high},
+    ]
+
+
+def build_run_config(
+    base_cfg: Dict[str, Any],
+    phase: PhaseGrid,
+    idx: int,
+    battery_id_prefix: str,
+    input_pattern: str,
+    carbon_pattern: str,
+) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Return (config, knobs) for grid point `idx` (1-based) of `phase`.
+
+    Pure: nothing is written, so the dry run and the real run share it.
+    """
+    knobs = {**_global_knobs(), **phase.knob_grid[idx - 1]}
+    shown_knobs = dict(knobs)
+
+    cfg = dict(base_cfg)
+    cfg.update(phase.content)
+    cfg["flavours"] = FLAVOURS
+    cfg = _with_input_pattern(cfg, input_pattern)
+    cfg = _with_carbon_pattern(cfg, carbon_pattern)
+
+    # `max_error_threshold` and the tier caps are per-scenario settings
+    # (nested under "scenarios"[i]), not top-level runtime knobs: apply them
+    # to every scenario entry instead of setting a (meaningless) root key.
+    knobs = dict(knobs)
+    max_error_threshold = knobs.pop("max_error_threshold", None)
+    tier_factors = knobs.pop("capacity_tier_factors", None)
+    cfg.update(knobs)
+    if max_error_threshold is not None:
+        cfg["scenarios"] = [
+            {**scenario, "max_error_threshold": max_error_threshold}
+            for scenario in cfg.get("scenarios", [])
+        ]
+    if tier_factors is not None:
+        cfg["scenarios"] = [
+            {
+                **scenario,
+                "capacity_tiers": _tiers_from_factors(
+                    scenario["requests_per_slot"], tier_factors
+                ),
+            }
+            for scenario in cfg.get("scenarios", [])
+        ]
+
+    input_pattern_token = OUTPUT_INPUT_PATTERN_TOKENS[input_pattern]
+    carbon_suffix = (
+        _wave_output_suffix()
+        if carbon_pattern == "sinusoidal"
+        else OUTPUT_CARBON_PATTERN_TOKENS["flat"]
+    )
+    phase_token = OUTPUT_PHASE_TOKENS.get(phase.name, phase.name)
+    cfg["battery_id"] = (
+        f"{battery_id_prefix}_{input_pattern_token}{carbon_suffix}_{phase_token}_{idx - 1}"
+    )
+    return cfg, shown_knobs
+
+
 def run_phase(
     base_cfg: Dict[str, Any],
     phase: PhaseGrid,
@@ -449,34 +555,9 @@ def run_phase(
     overall_status = 0
     total = len(phase.knob_grid)
 
-    for idx, knobs in enumerate(phase.knob_grid, start=1):
-        cfg = dict(base_cfg)
-        cfg.update(phase.content)
-        cfg["flavours"] = FLAVOURS
-        cfg = _with_input_pattern(cfg, input_pattern)
-        cfg = _with_carbon_pattern(cfg, carbon_pattern)
-
-        # `max_error_threshold` is a per-scenario override in battery_config.json
-        # (nested under "scenarios"[i]), not a top-level runtime knob — apply it
-        # to every scenario entry instead of setting a (meaningless) root key.
-        knobs = dict(knobs)
-        max_error_threshold = knobs.pop("max_error_threshold", None)
-        cfg.update(knobs)
-        if max_error_threshold is not None:
-            cfg["scenarios"] = [
-                {**scenario, "max_error_threshold": max_error_threshold}
-                for scenario in cfg.get("scenarios", [])
-            ]
-
-        input_pattern_token = OUTPUT_INPUT_PATTERN_TOKENS[input_pattern]
-        carbon_suffix = (
-            _wave_output_suffix()
-            if carbon_pattern == "sinusoidal"
-            else OUTPUT_CARBON_PATTERN_TOKENS["flat"]
-        )
-        phase_token = OUTPUT_PHASE_TOKENS.get(phase.name, phase.name)
-        cfg["battery_id"] = (
-            f"{battery_id_prefix}_{input_pattern_token}{carbon_suffix}_{phase_token}_{idx - 1}"
+    for idx in range(1, total + 1):
+        cfg, knobs = build_run_config(
+            base_cfg, phase, idx, battery_id_prefix, input_pattern, carbon_pattern
         )
 
         print("\n" + "=" * 70)
@@ -514,22 +595,224 @@ def run_phase(
     return overall_status
 
 
+# ─── named experiments, planning and summary ──────────────────────────────────
+def apply_experiment(experiment: "experiments.Experiment", test_id: str) -> None:
+    """Point this module's constants and phase grids at `experiment`.
+
+    After this call the module behaves as if the constants had been edited by
+    hand, so everything else (patterns, grids, run_phase) is unchanged.
+    """
+    global INPUT_PATTERNS, CARBON_PATTERNS, CARBON_REQUEST_ALIGNMENT
+    global CARBON_PHASE_SHIFT_FRACTION, REQUEST_PATTERN_START, FLAVOURS, PHASES
+    global DEFAULT_PHASES, BATTERY_ID_PREFIX, REPEATED_RUNS
+    global CAPACITY_TIER_FACTORS, ACO_N_ANTS, ACO_N_ITERATIONS
+
+    if experiment.pattern not in experiments.PATTERNS:
+        raise ValueError(
+            f"Unknown pattern {experiment.pattern!r}; use one of {sorted(experiments.PATTERNS)}"
+        )
+    if experiment.flavours not in experiments.FLAVOUR_SETS:
+        raise ValueError(
+            f"Unknown flavour set {experiment.flavours!r}; "
+            f"use one of {sorted(experiments.FLAVOUR_SETS)}"
+        )
+    unknown = set(experiment.phases) - set(experiments.PHASE_NAMES)
+    if unknown:
+        raise ValueError(f"Unknown phase(s) {sorted(unknown)}")
+    if not experiment.phases:
+        raise ValueError("The experiment defines no phases")
+
+    pattern = experiments.PATTERNS[experiment.pattern]
+    INPUT_PATTERNS = (pattern["input"],)
+    CARBON_PATTERNS = (pattern["carbon"],)
+    CARBON_REQUEST_ALIGNMENT = pattern["alignment"]
+    CARBON_PHASE_SHIFT_FRACTION = pattern["shift"]
+    REQUEST_PATTERN_START = "low"
+    FLAVOURS = [dict(flavour) for flavour in experiments.FLAVOUR_SETS[experiment.flavours]]
+    CAPACITY_TIER_FACTORS = tuple(experiment.tier_factors)
+    ACO_N_ANTS, ACO_N_ITERATIONS = experiment.aco_params
+    BATTERY_ID_PREFIX = f"T{test_id}"
+    if experiment.repetitions is not None:
+        REPEATED_RUNS = experiment.repetitions
+
+    empty = {"batch_sizes": [], "online_strategies": [], "additional_strategies": []}
+    phases: Dict[str, PhaseGrid] = {}
+    for name in experiments.PHASE_NAMES:
+        if name not in experiment.phases:
+            continue
+        content = {**empty, **experiment.phases[name]}
+        grid = []
+        for threshold in experiment.thresholds:
+            # Offline strategies do not use the online worker pool, so they are
+            # swept over thresholds only.
+            for parallelism in ((None,) if name == "offline" else experiment.parallelism):
+                knobs: Dict[str, Any] = {"max_error_threshold": threshold}
+                if parallelism is not None:
+                    knobs["max_batch_solver_parallelism"] = parallelism
+                if name == "2f":
+                    knobs["replan_max_requests"] = experiment.replan_max_requests
+                grid.append(knobs)
+        phases[name] = PhaseGrid(name, content, grid)
+    PHASES = phases
+    DEFAULT_PHASES = list(phases)
+
+
+def plan_runs(base_cfg: Dict[str, Any], phase_names: List[str], battery_id_prefix: str):
+    """Yield every run that would execute, in order, without running anything."""
+    for repetition in range(1, REPEATED_RUNS + 1):
+        repetition_prefix = f"{battery_id_prefix}_rep{repetition:02d}"
+        for input_pattern in INPUT_PATTERNS:
+            for carbon_pattern in CARBON_PATTERNS:
+                for phase_name in phase_names:
+                    phase = PHASES[phase_name]
+                    for idx in range(1, len(phase.knob_grid) + 1):
+                        cfg, knobs = build_run_config(
+                            base_cfg, phase, idx, repetition_prefix,
+                            input_pattern, carbon_pattern,
+                        )
+                        yield {
+                            "repetition": repetition, "phase": phase_name,
+                            "idx": idx, "cfg": cfg, "knobs": knobs,
+                        }
+
+
+def _fmt_tiers(scenario: Dict[str, Any]) -> str:
+    rps = scenario.get("requests_per_slot") or 1
+    parts = []
+    for tier in scenario.get("capacity_tiers", []):
+        cap = tier.get("max_requests")
+        label = "inf" if cap is None else f"{cap} ({cap / rps:.3g}x)"
+        parts.append(f"<= {label}: x{tier['multiplier']:g}")
+    return "; ".join(parts) or "(default)"
+
+
+def describe_plan(
+    runs: List[Dict[str, Any]], label: str, battery_id_prefix: str, dry_run: bool
+) -> str:
+    """Human-readable summary of the key settings of the planned runs."""
+    first = [r for r in runs if r["repetition"] == 1]
+    lines = ["=" * 78, f"{label}", "=" * 78]
+    lines.append(f"mode            : {'DRY RUN (nothing is run or written to the repo)' if dry_run else 'RUN'}")
+    lines.append(f"battery prefix  : {battery_id_prefix}   repetitions: {REPEATED_RUNS}")
+    lines.append(f"input pattern   : {', '.join(INPUT_PATTERNS)}")
+    carbon = ", ".join(CARBON_PATTERNS)
+    if "sinusoidal" in CARBON_PATTERNS:
+        carbon += (
+            f" (alignment={CARBON_REQUEST_ALIGNMENT}, shift={CARBON_PHASE_SHIFT_FRACTION:g}, "
+            f"request_start={REQUEST_PATTERN_START})"
+        )
+    lines.append(f"carbon pattern  : {carbon}")
+    lines.append(f"flavours        : {', '.join(f['name'] for f in FLAVOURS)}")
+    if first:
+        cfg0 = first[0]["cfg"]
+        lines.append(
+            f"ACO             : n_ants={cfg0.get('aco_n_ants')} n_iterations={cfg0.get('aco_n_iterations')}"
+        )
+        lines.append("scenarios       :")
+        for scenario in cfg0.get("scenarios", []):
+            lines.append(
+                f"  - {scenario['id']}: {scenario['requests_per_slot']:g} req/slot, "
+                f"{scenario['total_slots']} slots, threshold {scenario.get('max_error_threshold')}"
+            )
+            lines.append(f"      tiers: {_fmt_tiers(scenario)}")
+    lines.append(f"runs            : {len(first)} per repetition, {len(runs)} in total")
+    lines.append("-" * 78)
+    for run in first:
+        cfg, knobs = run["cfg"], run["knobs"]
+        strategies = (
+            list(cfg.get("online_strategies") or [])
+            + list(cfg.get("additional_strategies") or [])
+        )
+        sizes = cfg.get("batch_sizes") or cfg.get("online_batch_sizes") or []
+        detail = ", ".join(strategies) if strategies else "dp"
+        lines.append(f"{cfg['battery_id']}")
+        lines.append(
+            f"    {run['phase']:<12} {detail}  N={sizes if sizes else '-'}  "
+            f"parallelism={knobs.get('max_batch_solver_parallelism', '-')}  "
+            f"threshold={knobs.get('max_error_threshold', '-')}"
+        )
+    lines.append("=" * 78)
+    return "\n".join(lines)
+
+
+def write_dry_run(runs: List[Dict[str, Any]], summary: str) -> Path:
+    """Write each run's config to a fresh temp folder and return its path."""
+    root = Path(tempfile.mkdtemp(prefix=f"carbonshift_dryrun_{datetime.now():%H%M%S}_"))
+    (root / "summary.txt").write_text(summary + "\n", encoding="utf-8")
+    for run in runs:
+        run_dir = root / run["cfg"]["battery_id"]
+        run_dir.mkdir(parents=True, exist_ok=True)
+        save_config(run_dir / "battery_config.json", run["cfg"])
+    return root
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--phase",
         nargs="+",
         choices=list(PHASES.keys()),
-        default=DEFAULT_PHASES,
-        help="Which phase grid(s) to run (default: all).",
+        default=None,
+        help="Which phase grid(s) to run (default: all of the active setup).",
     )
     parser.add_argument(
         "--battery-id-prefix",
-        default=BATTERY_ID_PREFIX,
+        default=None,
         help="Prefix used to build each run's battery_id "
-        "(final id includes input/carbon wave settings, phase, and grid index).",
+        "(final id includes input/carbon wave settings, phase, and grid index). "
+        "Defaults to BATTERY_ID_PREFIX, or T<index> with --test.",
+    )
+    parser.add_argument(
+        "--test", metavar="INDEX",
+        help="Apply a named experiment from experiments.py (e.g. 21).",
+    )
+    parser.add_argument(
+        "--set", action="append", default=[], metavar="KEY=VALUE",
+        help="Override an experiment field, e.g. thresholds=[1.0,2.0] or "
+        "phases.2f.online_batch_sizes=[100]. Requires --test. Repeatable.",
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="List the available experiments and exit."
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Print the elected settings and write the configs to a temporary "
+        "folder instead of running; the repository files are not touched.",
     )
     args = parser.parse_args(argv)
+
+    if args.list:
+        for key, exp in sorted(experiments.EXPERIMENTS.items()):
+            print(f"{key:>4}  {exp.pattern:<9} {exp.title:<28} {exp.description}")
+        return 0
+    if args.set and not args.test:
+        print("--set requires --test.", file=sys.stderr)
+        return 2
+
+    label = "Custom run (multiple_runs.py constants)"
+    if args.test:
+        try:
+            test_id = str(args.test).zfill(2) if str(args.test).isdigit() else str(args.test)
+            experiment = experiments.apply_overrides(
+                experiments.get_experiment(test_id), args.set
+            )
+            apply_experiment(experiment, test_id)
+        except (KeyError, ValueError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        label = f"Test {test_id}: {experiment.title} — {experiment.description}"
+        if args.set:
+            label += f"   [overrides: {' '.join(args.set)}]"
+
+    phase_names = args.phase or list(DEFAULT_PHASES)
+    unknown = [name for name in phase_names if name not in PHASES]
+    if unknown:
+        print(
+            f"Phase(s) {unknown} are not part of this setup; available: {list(PHASES)}",
+            file=sys.stderr,
+        )
+        return 2
+    battery_id_prefix = args.battery_id_prefix or BATTERY_ID_PREFIX
 
     if REPEATED_RUNS < 1:
         print("REPEATED_RUNS must be at least 1.", file=sys.stderr)
@@ -540,10 +823,21 @@ def main(argv: List[str] | None = None) -> int:
         return 1
 
     base_cfg = load_config(CONFIG_PATH)
+
+    runs = list(plan_runs(base_cfg, phase_names, battery_id_prefix))
+    summary = describe_plan(runs, label, battery_id_prefix, args.dry_run)
+    print(summary, flush=True)
+
+    if args.dry_run:
+        folder = write_dry_run(runs, summary)
+        print(f"\nDry run: the config of each run was written to\n  {folder}")
+        print("battery_config.json and the results folder were not touched.")
+        return 0
+
     overall_status = 0
     try:
         for repetition in range(1, REPEATED_RUNS + 1):
-            repetition_prefix = f"{args.battery_id_prefix}_rep{repetition:02d}"
+            repetition_prefix = f"{battery_id_prefix}_rep{repetition:02d}"
             print(
                 f"\nStarting repetition {repetition}/{REPEATED_RUNS} "
                 f"(battery ID prefix: {repetition_prefix})",
@@ -551,7 +845,7 @@ def main(argv: List[str] | None = None) -> int:
             )
             for input_pattern in INPUT_PATTERNS:
                 for carbon_pattern in CARBON_PATTERNS:
-                    for phase_name in args.phase:
+                    for phase_name in phase_names:
                         status = run_phase(
                             base_cfg,
                             PHASES[phase_name],
@@ -579,7 +873,7 @@ def main(argv: List[str] | None = None) -> int:
     print(
         f"All requested input patterns ({', '.join(INPUT_PATTERNS)}), carbon "
         f"patterns ({', '.join(CARBON_PATTERNS)}), and phases "
-        f"({', '.join(args.phase)}) completed for {REPEATED_RUNS} "
+        f"({', '.join(phase_names)}) completed for {REPEATED_RUNS} "
         f"repetition(s)."
     )
     print("=" * 70)
