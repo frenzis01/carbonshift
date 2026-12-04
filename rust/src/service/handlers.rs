@@ -1,4 +1,38 @@
 //! HTTP handlers: job submission, status polling, executor callback, health.
+//!
+//! Every handler is an `async fn` running on the Tokio runtime. Routes and
+//! their authentication groups are wired in `service/server.rs`; request and
+//! response bodies are in `service/models.rs`; the shared `AppState` is in
+//! `service/state.rs`.
+//!
+//! # Where things are in this file
+//! 1. **Small types and helpers** — provider payloads (`AdvanceSlotBody`,
+//!    `CloseSlotBody`, `ForecastPoint`, `ObservedPoint`), `api_error`,
+//!    `mark_request_scheduled_if_pending` (the lifecycle guard) and
+//!    `validate_callback_url` (SSRF guard).
+//! 2. **Liveness and administration** — `health`; QoS profile registration and
+//!    lookup (`register_qos_profile`, `list_qos_profiles`, `get_qos_profile`);
+//!    `force_set_capacity_tiers`.
+//! 3. **Admission helpers** — `compute_baseline_carbon_cost`,
+//!    `resolve_request_profile`, profile/slot query validation,
+//!    `deadline_slot_from_slack`, and the horizon endpoints (`horizon`,
+//!    `ready`).
+//! 4. **Manual-clock protocol** — `advance_slot` (enter the provider's slot,
+//!    store forecast and observed reading) and `close_slot` (flush and wait
+//!    for the slot to drain), plus the provider-to-engine slot translation
+//!    (`update_slot_epoch_offset`, `to_engine_slot`).
+//! 5. **Read-only monitoring** — forecast, stats, carbon intensity,
+//!    assignments, slot detail, cost metrics, error history; archive reads go
+//!    through `read_archive_blocking` so file I/O never blocks the runtime.
+//! 6. **Request lifecycle** — `submit_request` and `admit_request`,
+//!    `get_request_status`, `list_request_statuses`, and `executor_callback`
+//!    (measured-result correction, forwarding to the caller, archive notify).
+//! 7. **Tests** — table-driven checks of the pure helpers; end-to-end route
+//!    tests live in `tests/service_api.rs`.
+//!
+//! Locking rule for handlers: never hold the `tracked` mutex across an
+//! `.await` or while calling into `SharedState`. See
+//! `rust/CODEBASE_GUIDE.md` for the whole crate.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;

@@ -89,8 +89,10 @@ Request-by-request solvers overshoot only negligibly, so they are left as they w
 
 ## Limits of the approach
 
-* Stage 2 and 3 are optimal only for the slots chosen in Stage 1.
-  Stage 1 places requests one at a time and never revisits a choice, so the whole schedule is not globally optimal.
+* Stages 2 and 3 are optimal for the slots chosen in Stage 1, and for online batches Stage 1 is optimal too.
+  Every online request can start in the current slot, so the windows are nested, and earliest-deadline-first placement then reaches the cheapest set of positions.
+  If windows interleave (a request that only becomes available later than another one starts), earliest-deadline-first can be beaten.
+* Optimality is per batch and relative to the forecasts; successive batches are decided one after another, so a whole run is not a global optimum.
 * Errors are predictions.
   The real error is known only after the executor reports back.
 * With many flavours the Stage-2 work grows like `N^(M−2)`.
@@ -102,7 +104,7 @@ Plain 2F never revisits a committed batch.
 That is cheap, but it means early batches spend slot positions and error budget that later requests would have used better.
 `2f_replan` lets each new batch also re-solve the profile's **not-yet-due** assignments (scheduled strictly after the current slot).
 They are solved together with the new requests as one bigger batch, with exactly the same three stages.
-Because the batch is simply larger, the optimality statement does not change: stages 2 and 3 are optimal for the slots that stage 1 picks, and stage 1 is still the greedy placement.
+Because the batch is simply larger, the optimality statement does not change: each solve is optimal for its batch given the state before it, and the replanned requests also start in the current slot, so the windows stay nested.
 
 How it fits the propose → commit → discard workflow:
 
@@ -118,7 +120,7 @@ Rules and limits:
 * `replan_max_requests` caps how many already-assigned requests one batch replans, soonest-scheduled first; the rest stay fixed as occupancy. `0` (default) means no cap.
 * Replanning only happens together with new requests; it never triggers a solve on its own.
 * Scheduler counters, the metrics log and the batch-size statistics describe only the *new* requests of each batch. The final placement of a replanned request is what the shared state (and nshift's settled report) hold.
-* Stage 1 is greedy, so replanning is not guaranteed to be better on every instance.
+* Each solve is optimal for its own batch, but batches are decided one after another, so replanning is not guaranteed to be better over a whole run.
 * A slot returned to a client at submit time is provisional until the request is due.
 
 ## Online and offline in nshift

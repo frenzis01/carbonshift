@@ -1,13 +1,43 @@
-/// Batch scheduler — orchestrates carbon-aware scheduling through solver runtimes.
-///
-/// Mirrors `scheduler.py::BatchScheduler`.
-///
-/// # Concurrency model
-/// A single background thread (the "main loop") polls the pending queue and
-/// dispatches short-lived worker threads (one per batch).  All mutable
-/// scheduler state is protected by `Arc<Mutex<SchedulerMutableState>>`.
-/// Each QoS profile has a cached runtime. Runtime state and worker counters use
-/// separate locks, and solver work runs without holding the scheduler lock.
+//! Batch scheduler: turns the pending queue into committed assignments.
+//!
+//! Mirrors `scheduler.py::BatchScheduler`.
+//!
+//! # Concurrency model
+//! A single background thread (the "main loop") polls the pending queue and
+//! dispatches short-lived worker threads (one per batch).  All mutable
+//! scheduler state is protected by `Arc<Mutex<SchedulerMutableState>>`.
+//! Each QoS profile has a cached runtime. Runtime state and worker counters use
+//! separate locks, and solver work runs without holding the scheduler lock.
+//!
+//! # Where things are in this file
+//! Read top to bottom, or jump to the section you need:
+//!
+//! 1. **Internal state types** — `SchedulerStats` (counters and worker-time
+//!    accounting), `BatchWorkerOutcome`, the public `AssignmentCommitObserver`
+//!    hook, `SchedulerMutableState` (workers, active profiles, solver
+//!    runtimes, the settled-slot watermark) and the public
+//!    `SchedulerStatistics` snapshot.
+//! 2. **`BatchScheduler`** — the public handle: constructors (several variants
+//!    differ only in metrics logging, observer and same-profile parallelism),
+//!    `start`/`stop`, `get_statistics`, and `build_solver_registry`, which
+//!    wires every strategy name to its factory.
+//! 3. **`main_loop`** — the coordinator thread: advances the virtual clock,
+//!    publishes the current slot and settled watermark, and decides *when* to
+//!    dispatch (full batch, aged partial batch, slot-boundary or close-slot
+//!    flush).
+//! 4. **Batch dispatch** — `next_profile_to_dispatch` (round-robin fairness),
+//!    `claim_next_profile_batch` (atomic claim + snapshot, optional replan
+//!    set), `dispatch_batch_workers` (spawns worker threads up to the cap) and
+//!    `batch_worker_loop` (a worker keeps claiming until nothing is eligible).
+//! 5. **Worker entry** — `batch_worker_entry` is the propose → commit
+//!    pipeline for one batch: project the snapshot, plan the current slot with
+//!    the observed intensity, `propose`, commit under the shared-state lock,
+//!    settle the solver, notify the observer, write metrics. `get_runtime`
+//!    caches one solver runtime per profile.
+//!
+//! Sibling modules (declared below): `input` (snapshot → `SolveInput`),
+//! `error_history` (decayed past), `forecast` (forecast generation and the
+//! manual clock step). See `rust/CODEBASE_GUIDE.md` for the whole crate.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as IoWrite;
 use std::sync::{

@@ -54,6 +54,13 @@ impl TwoFAlgorithm {
 
     /// Stage 1: fix every request's slot in EDF order, pricing the next
     /// request at each candidate slot's current global capacity position.
+    ///
+    /// Optimal when every window starts at the current slot, which is always
+    /// the case online (`request_slot_bounds` clamps arrivals to it): the
+    /// earliest-deadline request can take the cheapest free position in its
+    /// window without hurting anyone, because every other window contains its
+    /// window. With interleaving windows it can be beaten (see the
+    /// `edf_placement_can_be_beaten_when_windows_interleave` test).
     fn place_requests(
         &self,
         scope: &SolverScope,
@@ -391,21 +398,29 @@ struct MixSearch<'a> {
 
 impl MixSearch<'_> {
     /// Try every split of the `remaining` requests over the first
-    /// `frontier.len() - 2` flavours; the last two flavours are decided
-    /// directly. `error_so_far` is the error of the counts already fixed.
+    /// `frontier.len() - 2` flavours (up to the point where the budget stops
+    /// being the limit, see the `break` below); the last two flavours are
+    /// decided directly. `error_so_far` is the error of the counts already fixed.
     fn visit(&mut self, depth: usize, remaining: usize, error_so_far: f64) {
         let frontier = self.frontier;
         if depth + 2 == frontier.len() {
             self.finish_with_last_two(depth, remaining, error_so_far);
             return;
         }
+        let fastest_error = frontier.error[frontier.len() - 1];
         for count in 0..=remaining {
             self.counts[depth] = count;
-            self.visit(
-                depth + 1,
-                remaining - count,
-                error_so_far + frontier.error[depth] * count as f64,
-            );
+            let error_with_count = error_so_far + frontier.error[depth] * count as f64;
+            self.visit(depth + 1, remaining - count, error_with_count);
+
+            // Stop once giving every remaining request to the fastest flavour
+            // is admissible. Any larger `count` can be turned into that mix by
+            // moving requests to faster flavours, which never raises the cost,
+            // so it cannot beat the mix already evaluated for this `count`.
+            let all_fastest = error_with_count + fastest_error * (remaining - count) as f64;
+            if batch_error_is_admissible(self.input, self.request_count, all_fastest) {
+                break;
+            }
         }
     }
 
@@ -1143,6 +1158,156 @@ mod tests {
         );
         let tie_proposal = solve(TwoFMode::Online, &tie_input).unwrap();
         assert_eq!(tie_proposal.placements[0].scheduled_slot, 0);
+    }
+
+    /// Exact minimum of the total unit price over every way to put each request
+    /// in a slot of its window, with live capacity-tier pricing.
+    fn brute_force_minimum_price(
+        windows: &[(i32, i32)],
+        forecast: &[f64],
+        tiers: &[CapacityTier],
+        baseline: &HashMap<i32, i64>,
+    ) -> f64 {
+        let slots = forecast.len();
+        let mut best = f64::INFINITY;
+        let mut choice: Vec<i32> = windows.iter().map(|(earliest, _)| *earliest).collect();
+        loop {
+            let mut counts = vec![0i64; slots];
+            for slot in &choice {
+                counts[*slot as usize] += 1;
+            }
+            let mut price = 0.0;
+            for (slot, added) in counts.iter().enumerate() {
+                let before = baseline.get(&(slot as i32)).copied().unwrap_or(0);
+                for position in 1..=*added {
+                    price +=
+                        forecast[slot] * super::get_capacity_multiplier(tiers, before + position);
+                }
+            }
+            best = best.min(price);
+            // Advance the mixed-radix counter over the windows.
+            let mut index = 0;
+            loop {
+                if index == windows.len() {
+                    return best;
+                }
+                if choice[index] < windows[index].1 {
+                    choice[index] += 1;
+                    break;
+                }
+                choice[index] = windows[index].0;
+                index += 1;
+            }
+        }
+    }
+
+    fn random_tiers(rng: &mut rand::rngs::SmallRng) -> Vec<CapacityTier> {
+        use rand::Rng;
+        let first = rng.gen_range(1..=3);
+        vec![
+            CapacityTier {
+                max_requests: Some(first),
+                multiplier: 1.0,
+            },
+            CapacityTier {
+                max_requests: Some(first + rng.gen_range(1..=3)),
+                multiplier: 1.5,
+            },
+            CapacityTier {
+                max_requests: None,
+                multiplier: 5.0,
+            },
+        ]
+    }
+
+    /// Online batches are solved at the current slot, so every window starts
+    /// there (`arrival.max(current)`) and the windows are nested. In that case
+    /// the one-at-a-time EDF placement reaches the true minimum total price.
+    #[test]
+    fn edf_placement_is_optimal_when_every_window_starts_at_the_current_slot() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+
+        let mut rng = SmallRng::seed_from_u64(7);
+        for case in 0..300 {
+            let slots = rng.gen_range(2..=5usize);
+            let request_count = rng.gen_range(1..=7usize);
+            let forecast: Vec<f64> = (0..slots).map(|_| rng.gen_range(1.0..9.0)).collect();
+            let deadlines: Vec<i32> = (0..request_count)
+                .map(|_| rng.gen_range(0..slots as i32))
+                .collect();
+            let mut solve_input = input(
+                deadlines
+                    .iter()
+                    .enumerate()
+                    // Arrival slots before the current slot (0) are clamped to it.
+                    .map(|(id, deadline)| request(id as u64 + 1, 0, *deadline))
+                    .collect(),
+                forecast.clone(),
+                vec![flavour("Only", 0.0, 1.0)],
+            );
+            solve_input.capacity_tiers = random_tiers(&mut rng);
+            solve_input.baseline_slot_counts = (0..slots as i32)
+                .map(|slot| (slot, rng.gen_range(0..=3i64)))
+                .collect();
+
+            let placed = TwoFAlgorithm::new(TwoFMode::Online)
+                .place_requests(&scope(slots), &solve_input)
+                .unwrap();
+            let edf_price: f64 = placed.iter().map(|request| request.unit_cost).sum();
+            let windows: Vec<(i32, i32)> = deadlines.iter().map(|d| (0, *d)).collect();
+            let optimum = brute_force_minimum_price(
+                &windows,
+                &forecast,
+                &solve_input.capacity_tiers,
+                &solve_input.baseline_slot_counts,
+            );
+
+            assert!(
+                (edf_price - optimum).abs() < 1e-9,
+                "case {case}: EDF {edf_price} vs optimum {optimum}"
+            );
+        }
+    }
+
+    /// The limit of the previous guarantee: when a request only becomes
+    /// available later than another one starts, the windows interleave and the
+    /// one-at-a-time placement can be beaten. Slot prices 1.2, 1.0, 2.0; the
+    /// second position of a slot is three times dearer. EDF puts r1 in slot 1
+    /// (1.0) and is then pushed to slot 2 for r2 (2.0): total 3.0, while r1 in
+    /// slot 0 (1.2) and r2 in slot 1 (1.0) would cost 2.2.
+    #[test]
+    fn edf_placement_can_be_beaten_when_windows_interleave() {
+        let mut solve_input = input(
+            vec![request(1, 0, 1), request(2, 1, 2)],
+            vec![1.2, 1.0, 2.0],
+            vec![flavour("Only", 0.0, 1.0)],
+        );
+        solve_input.capacity_tiers = vec![
+            CapacityTier {
+                max_requests: Some(1),
+                multiplier: 1.0,
+            },
+            CapacityTier {
+                max_requests: None,
+                multiplier: 3.0,
+            },
+        ];
+
+        let placed = TwoFAlgorithm::new(TwoFMode::Online)
+            .place_requests(&scope(3), &solve_input)
+            .unwrap();
+        let slots: Vec<(u64, i32)> = placed.iter().map(|p| (p.request_id, p.slot)).collect();
+        let price: f64 = placed.iter().map(|p| p.unit_cost).sum();
+
+        assert_eq!(slots, vec![(1, 1), (2, 2)]);
+        assert!((price - 3.0).abs() < 1e-9);
+        let optimum = brute_force_minimum_price(
+            &[(0, 1), (1, 2)],
+            &[1.2, 1.0, 2.0],
+            &solve_input.capacity_tiers,
+            &HashMap::new(),
+        );
+        assert!((optimum - 2.2).abs() < 1e-9);
     }
 
     #[test]

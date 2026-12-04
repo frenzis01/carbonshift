@@ -1,15 +1,48 @@
-/// Thread-safe shared state for the CarbonShift scheduler.
-///
-/// Mirrors `shared_state.py::SharedSchedulerState`.
-///
-/// Domain methods acquire the internal `Mutex`; global capacity-tier
-/// reads/writes use a separate `RwLock`. Callers never manage either lock.
-///
-/// # Concurrency model
-/// A coarse `Mutex<SharedStateInner>` protects assignments and request queues.
-/// Batch workers hold the capacity-tier read lock through solve and commit;
-/// the administrative setter takes the write lock. This prevents changing
-/// the pricing curve halfway through a batch transaction.
+//! Thread-safe shared state for the CarbonShift scheduler.
+//!
+//! Mirrors `shared_state.py::SharedSchedulerState`.
+//!
+//! Domain methods acquire the internal `Mutex`; global capacity-tier
+//! reads/writes use a separate `RwLock`. Callers never manage either lock.
+//!
+//! # Concurrency model
+//! A coarse `Mutex<SharedStateInner>` protects assignments and request queues.
+//! Batch workers hold the capacity-tier read lock through solve and commit;
+//! the administrative setter takes the write lock. This prevents changing
+//! the pricing curve halfway through a batch transaction.
+//!
+//! # Where things are in this file
+//! 1. **Solver snapshot** — `SolverSnapshot` is the immutable, claim-time copy
+//!    of what a solver may read (slot occupancy, per-profile error totals and
+//!    history). `solver_snapshot_scope` decides how much of the history a
+//!    batch needs; `exclude_assignments` removes replanned assignments from a
+//!    snapshot only. Window/decay helpers (`sum_slot_error_totals`,
+//!    `linear_past_decay_weight`, `window_error_average_with_decayed_past`)
+//!    live here too.
+//! 2. **Claim types** — `ClaimedRequestBatch` (new requests + replanned
+//!    requests + snapshot) and `ReplanClaim`.
+//! 3. **`Inner`** — the data behind the mutex, and its private bookkeeping:
+//!    `record_assignment` (insert or replace, keeping aggregates exact),
+//!    the slot/profile index (`index_assignment`, `unindex_assignment`),
+//!    per-slot error totals, error-history snapshots, and
+//!    `replannable_assignments`.
+//! 4. **`SharedState`** — the public handle, grouped by comment banners:
+//!    capacity tiers and observed intensity, virtual clock and flush flags,
+//!    the **request queue** (add, claim, claim-with-snapshot, requeue, timeout
+//!    detection), **assignments** (queries, settled watermark, eviction),
+//!    **error statistics and corrections** (`correct_assignment_error`,
+//!    window stats), slot management, and finally
+//!    `materialize_and_commit_proposal`, the one place where a solver proposal
+//!    becomes committed, priced assignments.
+//! 5. **Result structs** — `WindowErrorStats`, `GlobalErrorStats`,
+//!    `ErrorHistoryPoint`, `SlotErrorStats`, `Statistics`.
+//! 6. **Tests** — shared fixtures first (`make_request`, `make_assignment`,
+//!    `test_profile`), then claim/snapshot, replanning, error bookkeeping and
+//!    commit-validation tests.
+//!
+//! Lock discipline: never call back into `SharedState` from inside a closure
+//! that already holds `inner`; every public method takes the lock itself.
+//! See `rust/CODEBASE_GUIDE.md` for the whole crate.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
