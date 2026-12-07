@@ -94,6 +94,13 @@ def display_by_scenario(
     theme = _SCENARIO_COLOR_THEMES[SCENARIO_COLOR_THEME]
 
     if (
+        isinstance(data, pd.DataFrame)
+        and "scenario_id" not in data.columns
+        and "scenario_id" in data.index.names
+    ):
+        data = data.reset_index()
+
+    if (
         not isinstance(data, pd.DataFrame)
         or "scenario_id" not in data.columns
         or data.empty

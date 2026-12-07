@@ -202,10 +202,10 @@ EXPERIMENTS: Dict[str, Experiment] = {
     "22": replace(_cap_compare((1.0, 1.5)), title="CAP3", description="Cap tiers at 1x and 1.5x the average load."),
     "23": replace(_cap_compare((1.0, 1.75)), title="CAP4", description="Cap tiers at 1x and 1.75x the average load."),
     # ── full comparison across patterns ──────────────────────────────────────
-    "30": Experiment("Full compare", _COMPARE_DESC, pattern="IP", phases=_swarm_phases()),
-    "31": Experiment("Full compare", _COMPARE_DESC, pattern="PO", phases=_swarm_phases()),
-    "32": Experiment("Full compare", _COMPARE_DESC, pattern="PS", phases=_swarm_phases()),
-    "33": Experiment("Full compare", _COMPARE_DESC, pattern="FLAT", phases=_swarm_phases()),
+    "30": Experiment("Full compare", _COMPARE_DESC, pattern="IP", phases=_swarm_phases(), thresholds=(2.0,)),
+    "31": Experiment("Full compare", _COMPARE_DESC, pattern="PO", phases=_swarm_phases(), thresholds=(2.0,)),
+    "32": Experiment("Full compare", _COMPARE_DESC, pattern="PS", phases=_swarm_phases(), thresholds=(2.0,)),
+    "33": Experiment("Full compare", _COMPARE_DESC, pattern="FLAT", phases=_swarm_phases(), thresholds=(2.0,)),
     # ── planet vs profit: threshold sweep ────────────────────────────────────
     "40": Experiment("Planet v Profit", "Compare all strategies over error thresholds 0..5.",
                      thresholds=tuple(i / 2 for i in range(0, 11)), phases=_swarm_phases()),

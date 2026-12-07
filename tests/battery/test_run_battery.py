@@ -299,6 +299,30 @@ def test_future_assignment_trimming_extends_horizon_without_extra_arrivals(tmp_p
     ]
 
 
+def test_twof_extra_request_horizon_keeps_the_original_result_cutoff(tmp_path):
+    scenario = rb._generate_scenario(
+        {
+            "id": "twof-extra",
+            "seed": 1,
+            "total_slots": 86,
+            "trim_after_slots": 72,
+            "requests_per_slot": 20.0,
+            "input_pattern": "flat",
+        },
+        tmp_path / "twof-extra.json",
+        trim_future_assignments=True,
+    )
+
+    assert scenario["metadata"]["total_slots"] == 100
+    assert scenario["metadata"]["input_total_slots"] == 86
+    assert scenario["metadata"]["trim_after_slots"] == 72
+    assert len(scenario["carbon_forecast"]) == 100
+    arrivals = [request["arrival_slot"] for request in scenario["requests"]]
+    assert min(arrivals) == 0
+    assert max(arrivals) == 85
+    assert any(arrival >= 72 for arrival in arrivals)
+
+
 def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(tmp_path):
     output_dir = tmp_path / "rust_carryover"
     run_dir = output_dir / "N2"
@@ -428,10 +452,19 @@ def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(
     assert json.loads((run_dir / "summary.json").read_text())["reqs_scheduled"] == 2
 
 
-def test_rust_invocation_uses_scenario_input_horizon_for_trimming(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("trim_after_slots", "expected_cutoff"),
+    [(None, 3), (2, 2)],
+)
+def test_rust_invocation_uses_scenario_result_horizon_for_trimming(
+    tmp_path, monkeypatch, trim_after_slots, expected_cutoff
+):
     scenario_path = tmp_path / "scenario.json"
+    scenario_def = {"id": "trim", "seed": 1, "total_slots": 3, "requests_per_slot": 1.0}
+    if trim_after_slots is not None:
+        scenario_def["trim_after_slots"] = trim_after_slots
     rb._generate_scenario(
-        {"id": "trim", "seed": 1, "total_slots": 3, "requests_per_slot": 1.0},
+        scenario_def,
         scenario_path,
         trim_future_assignments=True,
     )
@@ -476,7 +509,7 @@ def test_rust_invocation_uses_scenario_input_horizon_for_trimming(tmp_path, monk
 
     assert trimmed == {
         "output_dir": output_dir,
-        "cutoff": 3,
+        "cutoff": expected_cutoff,
         "past": 12,
         "future": 14,
         "costs": {0: 1.0},

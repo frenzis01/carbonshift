@@ -41,6 +41,10 @@ trim_future_assignments: bool – optional; when true, extends each scenario's
                                      generates requests only in the configured
                                      total_slots, and trims persisted request
                                      outcomes back to that original horizon.
+trim_after_slots     : int         – optional scenario-level result cutoff. This
+                                     lets multiple_runs.py generate extra 2F
+                                     requests while retaining results only in
+                                     the scenario's original horizon.
 batch_sizes          : list[int]   – DP phase N values to benchmark; [] skips DP.
 online_strategies    : list[str]   – online strategies to run (e.g. "bandit", "ant_colony",
                                      "singleton_best", "hazard", "2f", "2f_replan", "random_slotflav", "random_flav");
@@ -162,6 +166,14 @@ def _generate_scenario(
     """Generate a deterministic scenario, optionally separating input and planning horizons."""
     tiers = scenario_def.get("capacity_tiers", list(scenario_config.CAPACITY_TIERS))
     input_slots = int(scenario_def.get("total_slots", scenario_config.TOTAL_SLOTS))
+    trim_after_slots = scenario_def.get("trim_after_slots")
+    if trim_after_slots is not None:
+        trim_after_slots = int(trim_after_slots)
+        if not 0 <= trim_after_slots <= input_slots:
+            raise ValueError(
+                f"trim_after_slots must be between 0 and the request horizon "
+                f"({input_slots}), got {trim_after_slots}"
+            )
     total_slots = input_slots
     if trim_future_assignments:
         total_slots += int(scenario_config.ERROR_WINDOW_FUTURE)
@@ -207,6 +219,8 @@ def _generate_scenario(
         input_pattern=str(scenario_def.get("input_pattern", scenario_config.INPUT_PATTERN)),
         carbon_pattern=str(scenario_def.get("carbon_pattern", scenario_config.CARBON_PATTERN)),
     )
+    if trim_after_slots is not None:
+        data["metadata"]["trim_after_slots"] = trim_after_slots
     save_json(output_path, data)
     return data
 
@@ -278,7 +292,9 @@ def _run_rust_binary(rust_binary: Path, tmp_config: Path) -> None:
         subprocess.run([str(rust_binary), "--config", str(tmp_config)], check=True)
         scenario = load_json(Path(run_config["scenario_path"]))
         metadata = scenario["metadata"]
-        trim_after_slot = metadata.get("input_total_slots")
+        trim_after_slot = metadata.get(
+            "trim_after_slots", metadata.get("input_total_slots")
+        )
         if trim_after_slot is not None:
             output_dir = Path(run_config["output_dir"])
             baseline_dir = (
@@ -438,7 +454,7 @@ def _trim_rust_outputs(
     baseline_request_costs: Dict[int, float],
     flavour_errors: Dict[tuple[str, str], float],
 ) -> None:
-    """Keep request outcomes and derived metrics within the original input horizon."""
+    """Keep request outcomes and derived metrics within the configured result horizon."""
     for request_path in output_dir.rglob("per_request.csv"):
         run_dir = request_path.parent
         _, request_rows = _read_csv(request_path)
@@ -1014,10 +1030,12 @@ def _write_run_readme(
         (
             f"- Future-slot trimming: enabled; planning horizon extended by "
             f"{scenario_config.ERROR_WINDOW_FUTURE} slots, with request outcomes "
-            "and request-level metrics retained only for assignments in the original horizon."
+            "and request-level metrics retained only within each scenario's result horizon."
             if trim_future_assignments
             else "- Future-slot trimming: disabled (scenario planning horizon unchanged)."
         ),
+        "- Result horizon: scenario `trim_after_slots` when set, otherwise the "
+        "request horizon (`total_slots`).",
         "- `reqs_in` is the input request count; `reqs_out` is the count assigned "
         "within the original horizon.",
         f"- Max batch solver parallelism (max concurrent DP workers): {max_batch_solver_parallelism}",
@@ -1131,19 +1149,21 @@ def run_battery(config_path: Path) -> None:
     for scenario_def in cfg["scenarios"]:
         sid: str = scenario_def["id"]
         seed: int = int(scenario_def.get("seed", 42))
-        total_slots: int = int(scenario_def.get("total_slots", 24))
+        request_slots: int = int(scenario_def.get("total_slots", 24))
+        result_slots: int = int(scenario_def.get("trim_after_slots", request_slots))
         req_per_slot: float = float(scenario_def.get("requests_per_slot", scenario_config.PREDICTED_REQUESTS_PER_SLOT))
         input_pattern = str(scenario_def.get("input_pattern", scenario_config.INPUT_PATTERN))
         carbon_pattern = str(
             scenario_def.get("carbon_pattern", scenario_config.CARBON_PATTERN)
         )
-        planning_slots = total_slots + (
+        planning_slots = request_slots + (
             int(scenario_config.ERROR_WINDOW_FUTURE) if trim_future_assignments else 0
         )
 
         print(f"\n{'='*60}")
         print(
-            f"Scenario: {sid}  (seed={seed}, slots={total_slots}, planning_slots={planning_slots}, "
+            f"Scenario: {sid}  (seed={seed}, result_slots={result_slots}, "
+            f"request_slots={request_slots}, planning_slots={planning_slots}, "
             f"req/slot={req_per_slot}, input_pattern={input_pattern}, "
             f"carbon_pattern={carbon_pattern})"
         )

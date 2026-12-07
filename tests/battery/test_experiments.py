@@ -97,6 +97,42 @@ def test_experiment_sets_aco_flavours_threshold_and_pattern(base_cfg):
     assert thresholds == {i / 2 for i in range(11)}
 
 
+def test_extra_slots_apply_only_to_runs_containing_a_twof_policy(base_cfg, monkeypatch):
+    monkeypatch.setattr(mr, "EXTRA_SLOTS_2F", 14)
+    runs = _plan("30", base_cfg)
+
+    for run in runs:
+        has_twof = bool(
+            set(run["cfg"].get("online_strategies", []))
+            .union(run["cfg"].get("additional_strategies", []))
+            .intersection(mr.TWO_F_STRATEGIES)
+        )
+        for scenario, original in zip(
+            run["cfg"]["scenarios"], base_cfg["scenarios"], strict=True
+        ):
+            expected_slots = int(original["total_slots"]) + (14 if has_twof else 0)
+            assert scenario["total_slots"] == expected_slots
+            if has_twof:
+                assert scenario["trim_after_slots"] == original["total_slots"]
+            else:
+                assert "trim_after_slots" not in scenario
+
+    non_twof_offline = mr.PhaseGrid(
+        "offline",
+        {
+            "batch_sizes": [],
+            "online_strategies": [],
+            "additional_strategies": ["hazard"],
+        },
+        [{}],
+    )
+    cfg, _ = mr.build_run_config(
+        base_cfg, non_twof_offline, 1, "test", "sinusoidal", "sinusoidal"
+    )
+    assert cfg["scenarios"][0]["total_slots"] == base_cfg["scenarios"][0]["total_slots"]
+    assert "trim_after_slots" not in cfg["scenarios"][0]
+
+
 def test_parallelism_sweeps_online_phases_but_not_offline(base_cfg):
     parallelisms = {
         run["phase"]: set() for run in _plan("16", base_cfg)

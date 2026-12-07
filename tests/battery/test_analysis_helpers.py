@@ -51,6 +51,29 @@ def test_average_repeated_runs_rejects_missing_grouping_columns():
         )
 
 
+def test_display_by_scenario_accepts_scenario_id_index(monkeypatch):
+    displayed = []
+    data = pd.DataFrame(
+        {"carb_saving": [10.0, 20.0]},
+        index=pd.MultiIndex.from_tuples(
+            [(0.5, "scenario_a"), (0.5, "scenario_b")],
+            names=["thresh", "scenario_id"],
+        ),
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_COLORS", False)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_HEADINGS", False)
+
+    analysis_helpers.display_by_scenario(data)
+
+    assert len(displayed) == 2
+    assert [frame["scenario_id"].iloc[0] for frame in displayed] == [
+        "scenario_a",
+        "scenario_b",
+    ]
+    assert all("thresh" in frame.columns for frame in displayed)
+
+
 def test_setting_scenario_color_source_rebuilds_a_stale_palette(monkeypatch):
     scenario_ids = [
         "scen_1500_92_FLAT_IP_L",

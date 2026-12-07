@@ -33,6 +33,10 @@ For every grid point the script:
   3. saves it back to `battery_config.json`
   4. invokes `python tests/battery/run_battery.py`
 
+`EXTRA_SLOTS_2F` adds request slots only when the selected phase includes
+`2f`, `2f_replan`, or `offline_2f`. The scenario's `trim_after_slots` keeps
+the reported results within its pre-extension horizon.
+
 Request and carbon patterns are independent. Edit `INPUT_PATTERNS` to select
 request-count patterns and `CARBON_PATTERNS` to select CI patterns. The default
 CI pattern is sinusoidal with its configured noise; flat CI uses a constant
@@ -198,8 +202,11 @@ FLAVOURS: List[Dict[str, Any]] = [
 
 APPEND_SUFFIX_TO_SCENARIOS = True
 
-REPEATED_RUNS = 3
+REPEATED_RUNS = 1
 BATTERY_ID_PREFIX = "T30"
+# Extra request-arrival slots used by 2F runs. Set to 0 to disable the extension.
+EXTRA_SLOTS_2F = 14
+TWO_F_STRATEGIES = frozenset({"offline_2f", "2f", "2f_replan"})
 
 # Select which supported scenario pattern(s) the default sweep runs.
 INPUT_PATTERNS = ("sinusoidal",)
@@ -530,6 +537,20 @@ def build_run_config(
             for scenario in cfg.get("scenarios", [])
         ]
 
+    if EXTRA_SLOTS_2F < 0:
+        raise ValueError("EXTRA_SLOTS_2F must be non-negative")
+    selected_strategies = set(cfg.get("online_strategies") or [])
+    selected_strategies.update(cfg.get("additional_strategies") or [])
+    if EXTRA_SLOTS_2F and selected_strategies.intersection(TWO_F_STRATEGIES):
+        cfg["scenarios"] = [
+            {
+                **scenario,
+                "total_slots": int(scenario["total_slots"]) + EXTRA_SLOTS_2F,
+                "trim_after_slots": int(scenario["total_slots"]),
+            }
+            for scenario in cfg.get("scenarios", [])
+        ]
+
     input_pattern_token = OUTPUT_INPUT_PATTERN_TOKENS[input_pattern]
     carbon_suffix = (
         _wave_output_suffix()
@@ -710,9 +731,13 @@ def describe_plan(
         )
         lines.append("scenarios       :")
         for scenario in cfg0.get("scenarios", []):
+            trim_after_slots = scenario.get("trim_after_slots")
+            horizon = f"{scenario['total_slots']} request slots"
+            if trim_after_slots is not None:
+                horizon += f", results trimmed to first {trim_after_slots} slots"
             lines.append(
                 f"  - {scenario['id']}: {scenario['requests_per_slot']:g} req/slot, "
-                f"{scenario['total_slots']} slots, threshold {scenario.get('max_error_threshold')}"
+                f"{horizon}, threshold {scenario.get('max_error_threshold')}"
             )
             lines.append(f"      tiers: {_fmt_tiers(scenario)}")
     lines.append(f"runs            : {len(first)} per repetition, {len(runs)} in total")
