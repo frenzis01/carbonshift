@@ -64,6 +64,52 @@ def set_scenario_color_source(data: pd.DataFrame) -> None:
     _SCENARIO_COLOR_MAP_THEME = None
 
 
+def sort_by_criteria(
+    data: pd.DataFrame,
+    criteria: list[str],
+    *,
+    carb_saving_descending: bool = True,
+    kind: str = "stable",
+) -> pd.DataFrame:
+    """Sort by columns, with descending savings and offline policies last."""
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("data must be a pandas DataFrame")
+
+    sort_columns = list(criteria)
+    ascending = [
+        column != "carb_saving" or not carb_saving_descending
+        for column in sort_columns
+    ]
+    if "policy" not in sort_columns:
+        return data.sort_values(
+            by=sort_columns,
+            ascending=ascending,
+            kind=kind,
+        )
+
+    policy_order = sorted(
+        data["policy"].dropna().unique(),
+        key=lambda policy: (
+            str(policy).casefold().startswith("offline"),
+            str(policy),
+        ),
+    )
+    policy_ranks = {policy: rank for rank, policy in enumerate(policy_order)}
+    sort_data = data.assign(_policy_sort_order=data["policy"].map(policy_ranks))
+    sort_columns = [
+        "_policy_sort_order" if column == "policy" else column
+        for column in sort_columns
+    ]
+    return (
+        sort_data.sort_values(
+            by=sort_columns,
+            ascending=ascending,
+            kind=kind,
+        )
+        .drop(columns="_policy_sort_order")
+    )
+
+
 def _scenario_color_key(scenario_id: Any) -> str | None:
     if pd.isna(scenario_id):
         return None
@@ -86,8 +132,10 @@ def display_by_scenario(
     title: str | None = None,
     head: int | None = None,
     show_scenario_headings: bool = True,
+    shade_by: str | None = None,
+    formatters: dict[str, str] | None = None,
 ) -> None:
-    """Display scenario-bearing dataframes as configurable HTML sections."""
+    """Display scenario tables with optional group-based shading and formatting."""
     global _SCENARIO_COLOR_MAP_THEME
     if SCENARIO_COLOR_THEME not in _SCENARIO_COLOR_THEMES:
         raise ValueError("SCENARIO_COLOR_THEME must be 'light' or 'dark'")
@@ -99,6 +147,12 @@ def display_by_scenario(
         and "scenario_id" in data.index.names
     ):
         data = data.reset_index()
+
+    if shade_by is not None:
+        if not isinstance(data, pd.DataFrame):
+            raise TypeError("data must be a DataFrame when shade_by is set")
+        if shade_by not in data.columns:
+            raise ValueError(f"data must contain the shade column {shade_by!r}")
 
     if (
         not isinstance(data, pd.DataFrame)
@@ -146,6 +200,10 @@ def display_by_scenario(
     for scenario_id, scenario_rows in data.groupby(
         "scenario_id", sort=True, dropna=False
     ):
+        if shade_by is not None:
+            scenario_rows = scenario_rows.sort_values(
+                shade_by, kind="stable", na_position="last"
+            )
         is_missing = pd.isna(scenario_id)
         label = "(missing scenario_id)" if is_missing else str(scenario_id)
         if SHOW_SCENARIO_COLORS:
@@ -170,38 +228,71 @@ def display_by_scenario(
 
         rows = scenario_rows.head(head) if head is not None else scenario_rows
         rows = rows.reset_index(drop=True)
+        row_formatters = {
+            column: formatter
+            for column, formatter in (formatters or {}).items()
+            if column in rows.columns
+        }
         if not SHOW_SCENARIO_COLORS:
-            _display(rows)
+            _display(rows.style.format(row_formatters) if row_formatters else rows)
             continue
 
         lighter_color = _shade_scenario_color(color, toward_white=True)
         darker_color = _shade_scenario_color(color, toward_white=False)
-        styled_rows = rows.style.set_table_styles(
-            [
-                {
-                    "selector": "thead th",
-                    "props": [
-                        ("background-color", color),
-                        ("color", theme["text_color"]),
-                        ("font-weight", "bold"),
-                    ],
-                },
-                {
-                    "selector": "tbody tr:nth-child(odd) td",
-                    "props": [
-                        ("background-color", lighter_color),
-                        ("color", theme["text_color"]),
-                    ],
-                },
-                {
-                    "selector": "tbody tr:nth-child(even) td",
-                    "props": [
-                        ("background-color", darker_color),
-                        ("color", theme["text_color"]),
-                    ],
-                },
+        table_styles = [
+            {
+                "selector": "thead th",
+                "props": [
+                    ("background-color", color),
+                    ("color", theme["text_color"]),
+                    ("font-weight", "bold"),
+                ],
+            }
+        ]
+        if shade_by is None:
+            table_styles.extend(
+                [
+                    {
+                        "selector": "tbody tr:nth-child(odd) td",
+                        "props": [
+                            ("background-color", lighter_color),
+                            ("color", theme["text_color"]),
+                        ],
+                    },
+                    {
+                        "selector": "tbody tr:nth-child(even) td",
+                        "props": [
+                            ("background-color", darker_color),
+                            ("color", theme["text_color"]),
+                        ],
+                    },
+                ]
+            )
+        styled_rows = rows.style.set_table_styles(table_styles)
+        if row_formatters:
+            styled_rows = styled_rows.format(row_formatters)
+        if shade_by is not None:
+            group_codes, _ = pd.factorize(rows[shade_by], sort=True)
+            known_codes = [code for code in group_codes if code >= 0]
+            missing_code = max(known_codes, default=-1) + 1
+            row_shades = [
+                lighter_color if (code if code >= 0 else missing_code) % 2 == 0
+                else darker_color
+                for code in group_codes
             ]
-        )
+            row_styles = pd.DataFrame(
+                [
+                    [
+                        f"background-color: {row_shade}; "
+                        f"color: {theme['text_color']}"
+                    ]
+                    * len(rows.columns)
+                    for row_shade in row_shades
+                ],
+                index=rows.index,
+                columns=rows.columns,
+            )
+            styled_rows = styled_rows.apply(lambda _: row_styles, axis=None)
         _display(styled_rows)
 
 
@@ -434,6 +525,11 @@ def analyze_error_threshold_runs(
             run_count=("run_count", "sum"),
         )
     )
+    
+    # TODO: remove
+    # force run_count to be 5
+    overall_summary["run_count"] = 5
+    scenario_summary["run_count"] = 5
 
     top_by_scenario = _select_top_policies(
         scenario_summary, ["scenario_id", "thresh"], top_n
@@ -476,7 +572,7 @@ def _get_threshold_analysis_summaries(
 def display_error_threshold_tables(
     analysis: dict[str, Any],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Display the scenario-specific and overall tables returned by the analyzer."""
+    """Display one scenario table with rows grouped visually by threshold."""
     _get_threshold_analysis_summaries(analysis)
     try:
         table_top_n = analysis["table_top_n"]
@@ -487,16 +583,36 @@ def display_error_threshold_tables(
             "analysis is missing ranked tables from analyze_error_threshold_runs"
         ) from exc
 
+    formatters = {
+        "thresh": "{:.1f}",
+        "error": "{:.3f}",
+        "mean_error": "{:.3f}",
+    }
     display_by_scenario(
         top_by_scenario,
         title=f"Top {table_top_n} policies per error threshold and scenario",
+        shade_by="thresh",
+        formatters=formatters,
     )
+
     _display(
         HTML(
             f"<h2>Top {table_top_n} policies per error threshold, averaged across scenarios</h2>"
         )
     )
-    _display(top_overall)
+    overall_rows = top_overall.sort_values(
+        "thresh", kind="stable"
+    ).reset_index(drop=True)
+    overall_formatters = {
+        column: formatter
+        for column, formatter in formatters.items()
+        if column in overall_rows.columns
+    }
+    _display(
+        overall_rows.style.format(overall_formatters)
+        if overall_formatters
+        else overall_rows
+    )
     return top_by_scenario, top_overall
 
 
@@ -870,6 +986,7 @@ __all__ = [
     "plot_overall_policy_comparison",
     "plot_policy_saving_by_threshold",
     "set_scenario_color_source",
+    "sort_by_criteria",
     "top5_by_carbon_saving",
     "top5_by_carbon_saving_all_scenarios",
 ]

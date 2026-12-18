@@ -162,7 +162,7 @@ EXPERIMENTS: Dict[str, Experiment] = {
                      thresholds=(0.5, 1.0, 1.5), phases={"dp": dp(1, 4, 6, 8, 16)}),
     "04b": Experiment("Tuning 2F / singleton_best", "Low error thresholds for 2F and singleton_best.",
                       thresholds=(0.5, 1.0, 1.5),
-                      phases={"2f": twof([200]),
+                      phases={"2f": twof([1,4,6,8,16,200]),
                               "per_request": per_request([8], ["singleton_best"])}),
     # ── tuning 2F ────────────────────────────────────────────────────────────
     "05": Experiment("Tuning 2F", "Tune the online 2F batch_size.",

@@ -202,7 +202,7 @@ FLAVOURS: List[Dict[str, Any]] = [
 
 APPEND_SUFFIX_TO_SCENARIOS = True
 
-REPEATED_RUNS = 1
+REPEATED_RUNS = 5
 BATTERY_ID_PREFIX = "T30"
 # Extra request-arrival slots used by 2F runs. Set to 0 to disable the extension.
 EXTRA_SLOTS_2F = 14

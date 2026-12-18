@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from matplotlib.colors import to_rgb
+from pandas.io.formats.style import Styler
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import analysis_helpers  # noqa: E402
@@ -51,6 +52,61 @@ def test_average_repeated_runs_rejects_missing_grouping_columns():
         )
 
 
+def test_sort_by_criteria_places_offline_policies_last_lexicographically():
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"] * 5 + ["scenario_b"] * 2,
+            "policy": [
+                "offline_z",
+                "singleton_best",
+                "offline_2f",
+                "2f",
+                "bandit",
+                "offline_2f",
+                "2f",
+            ],
+            "batch": [1, 1, 1, 1, 1, 1, 1],
+        }
+    )
+
+    result = analysis_helpers.sort_by_criteria(
+        data,
+        ["scenario_id", "policy", "batch"],
+    )
+
+    assert result["policy"].tolist() == [
+        "2f",
+        "bandit",
+        "singleton_best",
+        "offline_2f",
+        "offline_z",
+        "2f",
+        "offline_2f",
+    ]
+    assert data["policy"].tolist()[0] == "offline_z"
+
+
+def test_sort_by_criteria_sorts_carbon_saving_descending_by_default():
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"] * 4,
+            "policy": ["2f", "2f", "offline_2f", "offline_2f"],
+            "carb_saving": [10.0, 40.0, 20.0, 30.0],
+        }
+    )
+    criteria = ["scenario_id", "policy", "carb_saving"]
+
+    descending = analysis_helpers.sort_by_criteria(data, criteria)
+    ascending = analysis_helpers.sort_by_criteria(
+        data,
+        criteria,
+        carb_saving_descending=False,
+    )
+
+    assert descending["carb_saving"].tolist() == [40.0, 10.0, 30.0, 20.0]
+    assert ascending["carb_saving"].tolist() == [10.0, 40.0, 20.0, 30.0]
+
+
 def test_display_by_scenario_accepts_scenario_id_index(monkeypatch):
     displayed = []
     data = pd.DataFrame(
@@ -72,6 +128,100 @@ def test_display_by_scenario_accepts_scenario_id_index(monkeypatch):
         "scenario_b",
     ]
     assert all("thresh" in frame.columns for frame in displayed)
+
+
+def test_display_error_threshold_tables_groups_tables_by_threshold(monkeypatch):
+    scenario_calls = []
+    displayed = []
+    top_by_scenario = pd.DataFrame(
+        {
+            "thresh": [1.0, 0.5, 1.0, 0.5],
+            "scenario_id": ["scenario_b", "scenario_a", "scenario_a", "scenario_b"],
+            "policy": ["policy_1"] * 4,
+            "mean_error": [0.123456] * 4,
+        }
+    )
+    top_overall = pd.DataFrame(
+        {
+            "thresh": [1.0, 0.5],
+            "policy": ["policy_1", "policy_2"],
+            "mean_error": [0.654321, 0.123456],
+        }
+    )
+    monkeypatch.setattr(
+        analysis_helpers,
+        "display_by_scenario",
+        lambda data, **kwargs: scenario_calls.append((data.copy(), kwargs)),
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    analysis = {
+        "scenario_summary": pd.DataFrame(),
+        "overall_summary": pd.DataFrame(),
+        "run_id": "T40",
+        "table_top_n": 1,
+        "top_by_scenario": top_by_scenario,
+        "top_overall": top_overall,
+    }
+
+    returned_scenario, returned_overall = (
+        analysis_helpers.display_error_threshold_tables(analysis)
+    )
+
+    assert len(scenario_calls) == 1
+    _, kwargs = scenario_calls[0]
+    assert kwargs["shade_by"] == "thresh"
+    assert kwargs["formatters"]["thresh"] == "{:.1f}"
+    assert kwargs["formatters"]["mean_error"] == "{:.3f}"
+    overall_tables = [
+        value for value in displayed if isinstance(value, Styler)
+    ]
+    assert len(overall_tables) == 1
+    assert overall_tables[0].data["thresh"].tolist() == [0.5, 1.0]
+    overall_html = overall_tables[0].to_html()
+    assert "0.5" in overall_html
+    assert "0.123" in overall_html
+    assert "0.654" in overall_html
+    assert returned_scenario is top_by_scenario
+    assert returned_overall is top_overall
+
+
+def test_display_by_scenario_shades_and_formats_threshold_groups(monkeypatch):
+    displayed = []
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"] * 4,
+            "thresh": [1.0, 0.5, 1.0, 0.5],
+            "error": [0.123456, 0.234567, 0.345678, 0.456789],
+        }
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_COLORS", True)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_HEADINGS", False)
+    monkeypatch.setattr(analysis_helpers, "SCENARIO_COLOR_THEME", "dark")
+    monkeypatch.setattr(analysis_helpers, "_SCENARIO_COLOR_MAP", {"scenario_a": "#aa0000"})
+    monkeypatch.setattr(analysis_helpers, "_SCENARIO_COLOR_MAP_THEME", "dark")
+
+    analysis_helpers.display_by_scenario(
+        data,
+        shade_by="thresh",
+        formatters={"thresh": "{:.1f}", "error": "{:.3f}"},
+    )
+
+    assert len(displayed) == 1
+    table = displayed[0]
+    assert table.data["thresh"].tolist() == [0.5, 0.5, 1.0, 1.0]
+    table_html = table.to_html()
+    assert "0.5" in table_html
+    assert "0.123" in table_html
+    assert "0.457" in table_html
+    table._compute()
+    row_colors = [
+        dict(table.ctx[(row, 0)])["background-color"]
+        for row in range(len(table.data))
+    ]
+    assert row_colors[0] == row_colors[1]
+    assert row_colors[2] == row_colors[3]
+    assert row_colors[0] != row_colors[2]
 
 
 def test_setting_scenario_color_source_rebuilds_a_stale_palette(monkeypatch):
