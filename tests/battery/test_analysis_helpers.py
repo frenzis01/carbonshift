@@ -123,11 +123,45 @@ def test_display_by_scenario_accepts_scenario_id_index(monkeypatch):
     analysis_helpers.display_by_scenario(data)
 
     assert len(displayed) == 2
-    assert [frame["scenario_id"].iloc[0] for frame in displayed] == [
+    frames = [frame.data if isinstance(frame, Styler) else frame for frame in displayed]
+    assert [frame["scenario_id"].iloc[0] for frame in frames] == [
         "scenario_a",
         "scenario_b",
     ]
-    assert all("thresh" in frame.columns for frame in displayed)
+    assert all("thresh" in frame.columns for frame in frames)
+
+
+def test_display_by_scenario_hides_path_by_default_without_mutating_input(monkeypatch):
+    displayed = []
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"],
+            "value": [1.234],
+            "path": ["T01/rep01"],
+        }
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_COLORS", False)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_HEADINGS", False)
+
+    analysis_helpers.display_by_scenario(data)
+
+    assert not analysis_helpers.SHOW_PATH_COLUMN
+    assert len(displayed) == 1
+    assert "path" not in displayed[0].data.columns
+    assert "path" in data.columns
+
+
+def test_display_by_scenario_can_show_path_for_non_scenario_tables(monkeypatch):
+    displayed = []
+    data = pd.DataFrame({"value": [1.234], "path": ["T01/rep01"]})
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_PATH_COLUMN", True)
+
+    analysis_helpers.display_by_scenario(data)
+
+    assert len(displayed) == 1
+    assert "path" in displayed[0].data.columns
 
 
 def test_display_error_threshold_tables_groups_tables_by_threshold(monkeypatch):
@@ -171,7 +205,7 @@ def test_display_error_threshold_tables_groups_tables_by_threshold(monkeypatch):
     _, kwargs = scenario_calls[0]
     assert kwargs["shade_by"] == "thresh"
     assert kwargs["formatters"]["thresh"] == "{:.1f}"
-    assert kwargs["formatters"]["mean_error"] == "{:.3f}"
+    assert kwargs["formatters"]["mean_error"] == "{:.2f}"
     overall_tables = [
         value for value in displayed if isinstance(value, Styler)
     ]
@@ -179,8 +213,8 @@ def test_display_error_threshold_tables_groups_tables_by_threshold(monkeypatch):
     assert overall_tables[0].data["thresh"].tolist() == [0.5, 1.0]
     overall_html = overall_tables[0].to_html()
     assert "0.5" in overall_html
-    assert "0.123" in overall_html
-    assert "0.654" in overall_html
+    assert "0.12" in overall_html
+    assert "0.65" in overall_html
     assert returned_scenario is top_by_scenario
     assert returned_overall is top_overall
 
@@ -204,7 +238,7 @@ def test_display_by_scenario_shades_and_formats_threshold_groups(monkeypatch):
     analysis_helpers.display_by_scenario(
         data,
         shade_by="thresh",
-        formatters={"thresh": "{:.1f}", "error": "{:.3f}"},
+        formatters={"thresh": "{:.1f}", "error": "{:.2f}"},
     )
 
     assert len(displayed) == 1
@@ -212,8 +246,8 @@ def test_display_by_scenario_shades_and_formats_threshold_groups(monkeypatch):
     assert table.data["thresh"].tolist() == [0.5, 0.5, 1.0, 1.0]
     table_html = table.to_html()
     assert "0.5" in table_html
-    assert "0.123" in table_html
-    assert "0.457" in table_html
+    assert "0.12" in table_html
+    assert "0.46" in table_html
     table._compute()
     row_colors = [
         dict(table.ctx[(row, 0)])["background-color"]
@@ -222,6 +256,52 @@ def test_display_by_scenario_shades_and_formats_threshold_groups(monkeypatch):
     assert row_colors[0] == row_colors[1]
     assert row_colors[2] == row_colors[3]
     assert row_colors[0] != row_colors[2]
+
+
+def test_display_by_scenario_defaults_to_two_decimal_floats(monkeypatch):
+    displayed = []
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"],
+            "thresh": [0.55],
+            "metric": [1.234567],
+        }
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_COLORS", False)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_HEADINGS", False)
+
+    analysis_helpers.display_by_scenario(data)
+
+    assert len(displayed) == 1
+    table_html = displayed[0].to_html()
+    assert "0.6" in table_html
+    assert "1.23" in table_html
+    assert "1.234567" not in table_html
+
+
+def test_display_by_scenario_keeps_threshold_at_one_decimal(monkeypatch):
+    displayed = []
+    data = pd.DataFrame(
+        {
+            "scenario_id": ["scenario_a"],
+            "thresh": [0.55],
+            "metric": [1.234567],
+        }
+    )
+    monkeypatch.setattr(analysis_helpers, "_display", displayed.append)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_COLORS", False)
+    monkeypatch.setattr(analysis_helpers, "SHOW_SCENARIO_HEADINGS", False)
+
+    analysis_helpers.display_by_scenario(
+        data,
+        formatters={"thresh": "{:.3f}"},
+    )
+
+    table_html = displayed[0].to_html()
+    assert "0.6" in table_html
+    assert "0.550" not in table_html
+    assert "1.23" in table_html
 
 
 def test_setting_scenario_color_source_rebuilds_a_stale_palette(monkeypatch):

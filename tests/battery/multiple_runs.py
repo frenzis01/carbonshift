@@ -202,10 +202,10 @@ FLAVOURS: List[Dict[str, Any]] = [
 
 APPEND_SUFFIX_TO_SCENARIOS = True
 
-REPEATED_RUNS = 5
+REPEATED_RUNS = 1
 BATTERY_ID_PREFIX = "T30"
 # Extra request-arrival slots used by 2F runs. Set to 0 to disable the extension.
-EXTRA_SLOTS_2F = 14
+EXTRA_SLOTS_2F = 0
 TWO_F_STRATEGIES = frozenset({"offline_2f", "2f", "2f_replan"})
 
 # Select which supported scenario pattern(s) the default sweep runs.

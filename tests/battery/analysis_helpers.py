@@ -21,6 +21,7 @@ comparison_metric_sources = {
 
 SHOW_SCENARIO_HEADINGS = True
 SHOW_SCENARIO_COLORS = True
+SHOW_PATH_COLUMN = False
 SCENARIO_COLOR_THEME = "dark"
 _SCENARIO_COLOR_THEMES = {
     "light": {"saturation": 0.5, "lightness": 0.86, "text_color": "#202124"},
@@ -116,6 +117,21 @@ def _scenario_color_key(scenario_id: Any) -> str | None:
     return str(scenario_id).replace("_sine_IP_L", "")
 
 
+def _float_formatters(
+    data: pd.DataFrame,
+    formatters: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Keep displayed floating-point metrics concise and thresholds consistent."""
+    defaults = {
+        column: "{:.1f}" if column == "thresh" else "{:.2f}"
+        for column in data.select_dtypes(include="floating").columns
+    }
+    defaults.update(formatters or {})
+    if "thresh" in data.columns and pd.api.types.is_numeric_dtype(data["thresh"]):
+        defaults["thresh"] = "{:.1f}"
+    return {column: formatter for column, formatter in defaults.items() if column in data}
+
+
 def _shade_scenario_color(color: str, *, toward_white: bool) -> str:
     target = (1.0, 1.0, 1.0) if toward_white else (0.0, 0.0, 0.0)
     return to_hex(
@@ -135,7 +151,7 @@ def display_by_scenario(
     shade_by: str | None = None,
     formatters: dict[str, str] | None = None,
 ) -> None:
-    """Display scenario tables with optional group-based shading and formatting."""
+    """Display scenario tables with optional shading, formatting, and path column."""
     global _SCENARIO_COLOR_MAP_THEME
     if SCENARIO_COLOR_THEME not in _SCENARIO_COLOR_THEMES:
         raise ValueError("SCENARIO_COLOR_THEME must be 'light' or 'dark'")
@@ -148,18 +164,24 @@ def display_by_scenario(
     ):
         data = data.reset_index()
 
+    if not isinstance(data, pd.DataFrame) or data.empty:
+        if isinstance(data, pd.DataFrame) and not SHOW_PATH_COLUMN:
+            data = data.drop(columns="path", errors="ignore")
+        _display(data)
+        return
+
+    row_formatters = _float_formatters(data, formatters)
+
     if shade_by is not None:
         if not isinstance(data, pd.DataFrame):
             raise TypeError("data must be a DataFrame when shade_by is set")
         if shade_by not in data.columns:
             raise ValueError(f"data must contain the shade column {shade_by!r}")
 
-    if (
-        not isinstance(data, pd.DataFrame)
-        or "scenario_id" not in data.columns
-        or data.empty
-    ):
-        _display(data)
+    if "scenario_id" not in data.columns:
+        if not SHOW_PATH_COLUMN:
+            data = data.drop(columns="path", errors="ignore")
+        _display(data.style.format(row_formatters) if row_formatters else data)
         return
 
     if (
@@ -227,10 +249,12 @@ def display_by_scenario(
             _display(HTML(f"<h3{heading_style}>{escape(label)}</h3>"))
 
         rows = scenario_rows.head(head) if head is not None else scenario_rows
+        if not SHOW_PATH_COLUMN:
+            rows = rows.drop(columns="path", errors="ignore")
         rows = rows.reset_index(drop=True)
         row_formatters = {
             column: formatter
-            for column, formatter in (formatters or {}).items()
+            for column, formatter in _float_formatters(rows, formatters).items()
             if column in rows.columns
         }
         if not SHOW_SCENARIO_COLORS:
@@ -585,8 +609,8 @@ def display_error_threshold_tables(
 
     formatters = {
         "thresh": "{:.1f}",
-        "error": "{:.3f}",
-        "mean_error": "{:.3f}",
+        "error": "{:.2f}",
+        "mean_error": "{:.2f}",
     }
     display_by_scenario(
         top_by_scenario,
@@ -603,11 +627,7 @@ def display_error_threshold_tables(
     overall_rows = top_overall.sort_values(
         "thresh", kind="stable"
     ).reset_index(drop=True)
-    overall_formatters = {
-        column: formatter
-        for column, formatter in formatters.items()
-        if column in overall_rows.columns
-    }
+    overall_formatters = _float_formatters(overall_rows, formatters)
     _display(
         overall_rows.style.format(overall_formatters)
         if overall_formatters

@@ -167,6 +167,36 @@ If you interrupt `multiple_runs.py` with Ctrl+C, it removes the newly created
 folder for the active run if that run is incomplete. Earlier completed runs,
 and any run whose final result files were already written, are preserved.
 
+## Compressed per-request reports
+
+After trimming and recomputing metrics, `run_battery.py` stores each final
+`per_request.csv` as `per_request.csv.gz`; `multiple_runs.py` inherits this
+behavior. The plain CSV is removed after successful compression. The assignment
+notebook accepts both compressed outputs and older plain CSV results. To convert
+an existing results tree, first preview it, then use `--safe-run` to test one
+file while retaining the original:
+
+```sh
+python tests/battery/compress_per_request.py --dry-run
+python tests/battery/compress_per_request.py --safe-run
+python tests/battery/compress_per_request.py
+```
+
+Normal mode recursively converts all matching files and removes each original
+only after its gzip copy has been written successfully. Existing `.csv.gz`
+targets are not overwritten by this utility; those source files are reported as
+failed and left in place. To restore plain CSVs, use `--decompress`; the dry-run
+and safe-run options also work in this mode:
+
+```sh
+python tests/battery/compress_per_request.py --decompress --dry-run
+python tests/battery/compress_per_request.py --decompress --safe-run
+python tests/battery/compress_per_request.py --decompress
+```
+
+Decompression removes each `.csv.gz` only after a valid `.csv` has been written.
+Existing plain CSV targets are not overwritten.
+
 ## Offline strategies
 
 Set `additional_strategies` in `battery_config.json` to run offline engines

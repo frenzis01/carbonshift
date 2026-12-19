@@ -7,16 +7,9 @@ import re
 
 from nb_utils import OUTPUT_SCHEMA_VERSION, require_output_schema
 
-# The working directory of the kernel can be either the repo root or the notebook folder.
-# We select the root robustly by looking for tests/battery/results.
-candidate_root = Path().resolve()
-if (candidate_root / "tests" / "battery" / "results").exists():
-    REPO_ROOT = candidate_root
-else:
-    # Il notebook è in tests/battery: saliamo di due livelli
-    REPO_ROOT = candidate_root.parents[1]
-
-RESULTS_DIR = REPO_ROOT / "tests" / "battery" / "results"
+BATTERY_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BATTERY_DIR.parents[1]
+RESULTS_DIR = BATTERY_DIR / "results"
 
 # prefix_regex = r"^(cfg)_test(1|2|3|4|5|6|7|8|9|10)_"
 

@@ -323,7 +323,11 @@ def test_twof_extra_request_horizon_keeps_the_original_result_cutoff(tmp_path):
     assert any(arrival >= 72 for arrival in arrivals)
 
 
-def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(tmp_path):
+@pytest.mark.parametrize("compressed_request", [False, True])
+def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(
+    tmp_path,
+    compressed_request,
+):
     output_dir = tmp_path / "rust_carryover"
     run_dir = output_dir / "N2"
     run_dir.mkdir(parents=True)
@@ -366,10 +370,16 @@ def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(
         },
     ]
     request_fields = list(request_rows[0])
-    with (run_dir / "per_request.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=request_fields)
-        writer.writeheader()
-        writer.writerows(request_rows)
+    request_path = run_dir / (
+        "per_request.csv.gz" if compressed_request else "per_request.csv"
+    )
+    if compressed_request:
+        rb._write_csv(request_path, request_fields, request_rows)
+    else:
+        with request_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=request_fields)
+            writer.writeheader()
+            writer.writerows(request_rows)
     (run_dir / "per_request.json").write_text(
         json.dumps({"rows": request_rows}),
         encoding="utf-8",
@@ -428,7 +438,7 @@ def test_trim_rust_outputs_recomputes_request_metrics_from_retained_assignments(
         },
     )
 
-    _, retained = rb._read_csv(run_dir / "per_request.csv")
+    _, retained = rb._read_csv(request_path)
     assert [int(row["request_id"]) for row in retained] == [1, 3]
     assert [row["fallback_assigned"] for row in retained] == ["false", "false"]
     _, runtime_assignments = rb._read_csv(run_dir / "assignments_runtime.csv")
@@ -486,7 +496,16 @@ def test_rust_invocation_uses_scenario_result_horizon_for_trimming(
         encoding="utf-8",
     )
     trimmed = {}
-    monkeypatch.setattr(rb.subprocess, "run", lambda *args, **kwargs: None)
+
+    def fake_nshift(*args, **kwargs):
+        result_dir = output_dir / "N1"
+        result_dir.mkdir(parents=True)
+        (result_dir / "per_request.csv").write_text(
+            "request_id\n1\n",
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(rb.subprocess, "run", fake_nshift)
     monkeypatch.setattr(
         rb,
         "_trim_rust_outputs",
@@ -515,7 +534,23 @@ def test_rust_invocation_uses_scenario_result_horizon_for_trimming(
         "costs": {0: 1.0},
         "flavour_errors": {("default-text-generation", "Accurate"): 0.0},
     }
+    assert not (output_dir / "N1" / "per_request.csv").exists()
+    assert (output_dir / "N1" / "per_request.csv.gz").is_file()
     assert not config_path.exists()
+
+
+def test_csv_helpers_read_and_write_gzip(tmp_path):
+    compressed_path = tmp_path / "per_request.csv.gz"
+    rb._write_csv(
+        compressed_path,
+        ["request_id", "scheduled_slot"],
+        [{"request_id": "7", "scheduled_slot": "3"}],
+    )
+
+    fields, rows = rb._read_csv(compressed_path)
+
+    assert fields == ["request_id", "scheduled_slot"]
+    assert rows == [{"request_id": "7", "scheduled_slot": "3"}]
 
 
 # ─── _format_run_folder_name ───────────────────────────────────────────────

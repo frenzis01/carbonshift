@@ -97,6 +97,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import json
 import os
 import re
@@ -108,6 +109,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from compress_per_request import compress_csv_file
 
 # ─── path setup ───────────────────────────────────────────────────────────────
 CARBONSHIFT_ROOT = Path(__file__).resolve().parents[2]
@@ -285,7 +288,7 @@ def _write_rust_config(
 
 
 def _run_rust_binary(rust_binary: Path, tmp_config: Path) -> None:
-    """Run nshift and normalize outputs when the scenario records a trim horizon."""
+    """Run nshift, normalize trimmed output, and gzip final per-request CSVs."""
     try:
         with open(tmp_config, encoding="utf-8") as f:
             run_config = json.load(f)
@@ -302,7 +305,9 @@ def _run_rust_binary(rust_binary: Path, tmp_config: Path) -> None:
                 if output_dir.name == "rust_baseline"
                 else output_dir.parent / "rust_baseline"
             )
-            baseline_request_path = baseline_dir / "baseline_greedy" / "per_request.csv"
+            baseline_request_path = _per_request_csv_path(
+                baseline_dir / "baseline_greedy"
+            )
             baseline_request_costs = _read_request_costs(baseline_request_path)
             flavour_errors = _read_flavour_errors(output_dir)
             _trim_rust_outputs(
@@ -313,12 +318,14 @@ def _run_rust_binary(rust_binary: Path, tmp_config: Path) -> None:
                 baseline_request_costs,
                 flavour_errors,
             )
+        _compress_per_request_outputs(Path(run_config["output_dir"]))
     finally:
         tmp_config.unlink(missing_ok=True)
 
 
 def _read_csv(path: Path) -> tuple[List[str], List[Dict[str, str]]]:
-    with open(path, newline="", encoding="utf-8") as f:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
             raise ValueError(f"CSV has no header: {path}")
@@ -326,10 +333,29 @@ def _read_csv(path: Path) -> tuple[List[str], List[Dict[str, str]]]:
 
 
 def _write_csv(path: Path, fieldnames: List[str], rows: List[Dict[str, Any]]) -> None:
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "wt", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _per_request_csv_path(run_dir: Path) -> Path:
+    """Find the plain or gzip per-request report for one run directory."""
+    for filename in ("per_request.csv", "per_request.csv.gz"):
+        path = run_dir / filename
+        if path.is_file():
+            return path
+    raise FileNotFoundError(
+        f"No per-request CSV found in {run_dir} "
+        "(expected per_request.csv or per_request.csv.gz)"
+    )
+
+
+def _compress_per_request_outputs(output_dir: Path) -> None:
+    """Replace final per-request CSVs with gzip files after post-processing."""
+    for path in sorted(output_dir.rglob("per_request.csv")):
+        compress_csv_file(path, overwrite=True)
 
 
 def _write_output_schema_manifest(output_dir: Path, schema_name: str) -> None:
@@ -455,8 +481,13 @@ def _trim_rust_outputs(
     flavour_errors: Dict[tuple[str, str], float],
 ) -> None:
     """Keep request outcomes and derived metrics within the configured result horizon."""
-    for request_path in output_dir.rglob("per_request.csv"):
-        run_dir = request_path.parent
+    run_dirs = {
+        path.parent
+        for filename in ("per_request.csv", "per_request.csv.gz")
+        for path in output_dir.rglob(filename)
+    }
+    for run_dir in sorted(run_dirs):
+        request_path = _per_request_csv_path(run_dir)
         _, request_rows = _read_csv(request_path)
         kept_rows = [
             row for row in request_rows

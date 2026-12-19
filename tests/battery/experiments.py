@@ -163,7 +163,8 @@ EXPERIMENTS: Dict[str, Experiment] = {
     "04b": Experiment("Tuning 2F / singleton_best", "Low error thresholds for 2F and singleton_best.",
                       thresholds=(0.5, 1.0, 1.5),
                       phases={"2f": twof([1,4,6,8,16,200]),
-                              "per_request": per_request([8], ["singleton_best"])}),
+                              "per_request": per_request([8], ["singleton_best"])
+                              }),
     # ── tuning 2F ────────────────────────────────────────────────────────────
     "05": Experiment("Tuning 2F", "Tune the online 2F batch_size.",
                      phases={"2f": twof([1, 8, 50, 100, 200, 1000, 5000])}),
@@ -179,8 +180,9 @@ EXPERIMENTS: Dict[str, Experiment] = {
     # ── tuning per-request strategies and swarms ─────────────────────────────
     "10": Experiment("Tuning PerRequest & Swarm",
                      "Tune batch sizes for ACO, bandit, hazard and singleton_best.",
-                     parallelism=(20,),
-                     phases={"aco": aco([8]),
+                     parallelism=(1,),
+                     phases={
+                         "aco": aco([8]),
                              "per_request": per_request([1, 8, 20, 50, 100, 500, 2000])}),
     "11": Experiment("Tuning ACO", "n_ants=30 n_iter=10.", aco_params=(30, 10), parallelism=(20,),
                      phases={"aco": aco([1, 8, 20, 50])}),

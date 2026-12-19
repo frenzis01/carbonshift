@@ -78,9 +78,10 @@ def discover_assignment_runs(
 ) -> list[AssignmentRun]:
     """Find batch, online, and offline assignment results in the battery output tree.
 
-    Batch runs store ``per_request.csv`` under ``rust_<mode>/N<batch_size>``.
-    Online runs add a solver directory under ``rust_online``; offline strategies
-    store one result directly under ``rust_offline/strategy_<name>``.
+    Batch runs store ``per_request.csv`` or ``per_request.csv.gz`` under
+    ``rust_<mode>/N<batch_size>``. Online runs add a solver directory under
+    ``rust_online``; offline strategies store one result directly under
+    ``rust_offline/strategy_<name>``.
     """
     results_root = Path(results_root)
     search_root = results_root / run_folder_filter if run_folder_filter else results_root
@@ -88,8 +89,12 @@ def discover_assignment_runs(
     batch_sizes_by_online_solver: dict[Path, set[int]] = {}
     offline_dirs: set[Path] = set()
 
-    for per_request_path in search_root.rglob("per_request.csv"):
-        assignment_dir = per_request_path.parent
+    assignment_dirs = {
+        path.parent
+        for filename in ("per_request.csv", "per_request.csv.gz")
+        for path in search_root.rglob(filename)
+    }
+    for assignment_dir in sorted(assignment_dirs):
         parent = assignment_dir.parent
         if assignment_dir.name.startswith("N") and assignment_dir.name[1:].isdigit():
             batch_size = int(assignment_dir.name[1:])

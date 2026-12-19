@@ -1,6 +1,7 @@
 """Tests for battery notebook result discovery."""
 from __future__ import annotations
 
+import gzip
 import json
 import sys
 from pathlib import Path
@@ -11,9 +12,21 @@ sys.path.insert(0, str(BATTERY_DIR))
 from nb_utils import discover_assignment_runs  # noqa: E402
 
 
-def _write_assignment(directory: Path, *, schema_name: str = "carbonshift.nshift") -> None:
+def _write_assignment(
+    directory: Path,
+    *,
+    schema_name: str = "carbonshift.nshift",
+    compressed: bool = False,
+) -> None:
     directory.mkdir(parents=True)
-    (directory / "per_request.csv").write_text("request_id\n1\n", encoding="utf-8")
+    if compressed:
+        with gzip.open(directory / "per_request.csv.gz", "wt", encoding="utf-8") as f:
+            f.write("request_id\n1\n")
+    else:
+        (directory / "per_request.csv").write_text(
+            "request_id\n1\n",
+            encoding="utf-8",
+        )
     (directory / "output_schema.json").write_text(
         json.dumps({"schema_name": schema_name, "schema_version": 2}),
         encoding="utf-8",
@@ -63,6 +76,25 @@ def test_discover_assignment_runs_labels_online_2f_without_online_prefix(tmp_pat
     assert len(runs) == 1
     assert runs[0].run_type == "online"
     assert runs[0].mode_label == "2f"
+
+
+def test_discover_assignment_runs_supports_gzipped_per_request_results(tmp_path: Path):
+    assignment_dir = (
+        tmp_path
+        / "results"
+        / "T42_compressed"
+        / "scenario_a"
+        / "rust_online"
+        / "online_2f"
+        / "N8"
+    )
+    _write_assignment(assignment_dir, compressed=True)
+
+    runs = discover_assignment_runs(tmp_path / "results")
+
+    assert len(runs) == 1
+    assert runs[0].assignment_dir == assignment_dir.parent
+    assert runs[0].batch_sizes == (8,)
 
 
 def test_discover_assignment_runs_skips_bad_manifest_and_warns(tmp_path: Path, caplog):
