@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Run a complete Docker Compose emulation with the selected CarbonShift solver.
+
+Usage:
+  bash services/client/scripts/run_emulation_test.sh --solver-strategy NAME [runner options]
+
+Runner options such as --task, --slots, --per-slot, --seed, and --source are
+passed through to run_emulation_multi.py. NAME must be registered by the
+CarbonShift backend; use 2f_replan for the 2F engine with replanning. Without
+--task, all three task kinds are run on their matching clients.
+EOF
+}
+
+solver_strategy=""
+runner_args=()
+while (($#)); do
+    case "$1" in
+        --solver-strategy)
+            if (($# < 2)); then
+                echo "--solver-strategy requires a value" >&2
+                usage >&2
+                exit 2
+            fi
+            solver_strategy=$2
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            runner_args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$solver_strategy" ]]; then
+    echo "--solver-strategy is required" >&2
+    usage >&2
+    exit 2
+fi
+
+compose_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+cd "$compose_dir"
+
+# All clients must receive every provider tick, including the clients idle in
+# a single-task run, so the same compose profile works for all seven tests.
+export MANUAL_CLOCK=1
+export SUBMIT_WAIT_TIMEOUT_SECS="${SUBMIT_WAIT_TIMEOUT_SECS:-0.3}"
+export DISPATCHER_POLL_INTERVAL_MS="${DISPATCHER_POLL_INTERVAL_MS:-20}"
+export PROVIDER_CLIENT_URLS="http://client:8100,http://client-2:8100,http://client-3:8100"
+export CARBONSHIFT_SOLVER_STRATEGY="$solver_strategy"
+
+compose=(docker compose --profile multi-client)
+"${compose[@]}" down
+"${compose[@]}" up -d --build --wait --wait-timeout 180 \
+    carbonshift executor client client-2 client-3 provider visualizer
+"${compose[@]}" run --rm --build emulation-multi "${runner_args[@]}"

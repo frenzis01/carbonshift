@@ -97,6 +97,35 @@ def test_experiment_sets_aco_flavours_threshold_and_pattern(base_cfg):
     assert thresholds == {i / 2 for i in range(11)}
 
 
+def test_full_compare_batch_sizes_and_dp_one_variant(base_cfg):
+    default_runs = _plan("30", base_cfg)
+    default_by_phase = {run["phase"]: run["cfg"] for run in default_runs}
+
+    assert default_by_phase["dp"]["batch_sizes"] == [4]
+    assert default_by_phase["2f"]["online_batch_sizes"] == [200]
+    assert set(default_by_phase["2f"]["online_strategies"]) == {"2f", "2f_replan"}
+    assert default_by_phase["per_request"]["online_batch_sizes"] == [8]
+    assert "bandit" in default_by_phase["per_request"]["online_strategies"]
+
+    dp_one_runs = _plan("30b", base_cfg)
+    dp_one = next(run["cfg"] for run in dp_one_runs if run["phase"] == "dp")
+    assert dp_one["batch_sizes"] == [1]
+
+    overridden_runs = _plan(
+        "30",
+        base_cfg,
+        [
+            "phases.dp.batch_sizes=[2]",
+            "phases.2f.online_batch_sizes=[100]",
+            "phases.per_request.online_batch_sizes=[6]",
+        ],
+    )
+    overridden_by_phase = {run["phase"]: run["cfg"] for run in overridden_runs}
+    assert overridden_by_phase["dp"]["batch_sizes"] == [2]
+    assert overridden_by_phase["2f"]["online_batch_sizes"] == [100]
+    assert overridden_by_phase["per_request"]["online_batch_sizes"] == [6]
+
+
 def test_extra_slots_apply_only_to_runs_containing_a_twof_policy(base_cfg, monkeypatch):
     monkeypatch.setattr(mr, "EXTRA_SLOTS_2F", 14)
     runs = _plan("30", base_cfg)

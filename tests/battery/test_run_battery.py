@@ -504,6 +504,10 @@ def test_rust_invocation_uses_scenario_result_horizon_for_trimming(
             "request_id\n1\n",
             encoding="utf-8",
         )
+        (result_dir / "per_request.json").write_text(
+            '{"rows":[{"request_id":1}]}',
+            encoding="utf-8",
+        )
 
     monkeypatch.setattr(rb.subprocess, "run", fake_nshift)
     monkeypatch.setattr(
@@ -536,6 +540,8 @@ def test_rust_invocation_uses_scenario_result_horizon_for_trimming(
     }
     assert not (output_dir / "N1" / "per_request.csv").exists()
     assert (output_dir / "N1" / "per_request.csv.gz").is_file()
+    assert not (output_dir / "N1" / "per_request.json").exists()
+    assert (output_dir / "N1" / "per_request.json.gz").is_file()
     assert not config_path.exists()
 
 

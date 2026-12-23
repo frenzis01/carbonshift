@@ -103,6 +103,7 @@ The service reads its settings from environment variables. The ones that matter 
 | `SLOT_DURATION_SECONDS` / `PROVIDER_SLOT_MINUTES` | `10` / derived | Slot length; the two must agree or the service refuses to start. The provider and `EXECUTOR_SLOT_MINUTES` must use the same length. |
 | `PROVIDER_EPOCH` | `2020-01-01T00:00:00+00:00` | Shared slot-0 anchor for all services. |
 | `MANUAL_CLOCK` | `0` | Freeze the clock until the provider advances it (emulation only). |
+| `CARBONSHIFT_SOLVER_STRATEGY` | `dp` | Selects a registered solver strategy; `2f_replan` selects 2F with replanning and one worker. |
 | `CARBONSHIFT_API_KEY` | unset | Required as `X-API-Key` on caller routes when set. |
 | `CARBONSHIFT_EXECUTOR_TOKEN` | unset | Required as `X-Executor-Token` on `/v1/callback/*` when set. |
 | `CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS` | `0` | Allow loopback/private callback URLs (local testing). |
@@ -111,7 +112,7 @@ The service reads its settings from environment variables. The ones that matter 
 | `HORIZON_READY_THRESHOLD` | `0.9` | `/ready` turns 503 once this fraction of the horizon is used. |
 
 Outbound calls (executor dispatch and caller callbacks) use a 5 s connect and 30 s total timeout and never follow redirects.
-The service always runs the scheduler defaults from `rust/src/engine/config.rs` (solver `dp`); choosing another solver for the live service is not exposed through the environment yet.
+The service defaults to the scheduler settings in `rust/src/engine/config.rs` (solver `dp`). Set `CARBONSHIFT_SOLVER_STRATEGY` to any strategy registered by the backend; the service validates it against that registry at startup and reports the available names on error. `2f_replan` is a service-facing alias that enables future-assignment replanning on the `2f` solver and forces the required single worker.
 Code navigation: [codebase guide](rust/CODEBASE_GUIDE.md).
 Solver-specific documentation: [2F algorithm](rust/TWO_F_ALGORITHM.md) and [2F mix search](rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
 

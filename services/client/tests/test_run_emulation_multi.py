@@ -13,13 +13,13 @@ from scripts.run_emulation_multi import (
 )
 
 
-def test_default_targets_pair_ner_and_qa_with_two_clients():
+def test_default_targets_pair_all_tasks_with_three_clients():
     targets = _resolve_targets(None, None, None)
 
     assert [(target.client_url, target.task) for target in targets] == list(
         zip(DEFAULT_CLIENT_URLS, DEFAULT_TASKS)
     )
-    assert [target.qos_profile_id for target in targets] == [None, None]
+    assert [target.qos_profile_id for target in targets] == [None, None, None]
 
 
 def test_provider_advance_error_includes_json_detail():

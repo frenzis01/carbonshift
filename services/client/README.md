@@ -145,18 +145,18 @@ docker compose run --rm emulation --slots 4 --per-slot 3 --task text_generation
 
 For realtime operation, set `MANUAL_CLOCK=0`. CarbonShift, the client, and the executor follow the shared UTC clock boundaries; the client generates its own ticks without depending on periodic provider notifications.
 
-For multi-client emulation, use the Compose `multi-client` profile, which adds a second client service with isolated callbacks and metrics. By default, the runner sends an NER plan to the client on port `8100` and a question-answering plan to the client on port `8101`; the provider and runner share the configured client endpoint list. Add more clients with additional `--client-url` and `--task` pairs. If `PROVIDER_CLIENT_URLS` is unset, the provider continues to use the single `CLIENT_URL`.
+For multi-client emulation, use the Compose `multi-client` profile, which adds two client services with isolated callbacks and metrics. By default, the runner sends text-generation, question-answering, and NER plans to the clients on ports `8100`, `8101`, and `8102`; the provider and runner share the configured client endpoint list. Add more clients with additional `--client-url` and `--task` pairs. If `PROVIDER_CLIENT_URLS` is unset, the provider continues to use the single `CLIENT_URL`.
 
 ```sh
 cd ..
 export MANUAL_CLOCK=1 SUBMIT_WAIT_TIMEOUT_SECS=0.3
-export PROVIDER_CLIENT_URLS=http://client:8100,http://client-2:8100
-docker compose --profile multi-client up -d --build carbonshift executor client client-2 provider
+export PROVIDER_CLIENT_URLS=http://client:8100,http://client-2:8100,http://client-3:8100
+docker compose --profile multi-client up -d --build carbonshift executor client client-2 client-3 provider
 docker compose --profile multi-client run --rm emulation-multi \
   --slots 4 --per-slot 3
 ```
 
-`--per-slot` applies to each client; the global ladder is sized for the combined load. For a single client, pass one `--client-url` and `--task` pair. If using custom QoS profiles, provide one `--qos-profile-id` for each pair.
+`--per-slot` applies to each client; the global ladder is sized for the combined load. For fewer clients, pass matching `--client-url` and `--task` options. If using custom QoS profiles, provide one `--qos-profile-id` for each pair. The root [`Emulation.md`](../../../Emulation.md) provides one-command runs that also select and configure the CarbonShift solver.
 
 Both emulation runners export a paired chart snapshot and summary by default using the same shared snapshot module. Files are stored under `snapshots/YYYYMMDD/` using UTC capture time; multi-client summaries label entries `_1`, `_2`, and so on. Compose persists these files in `carbonshift/snapshots/`, shared read/write by the runner and visualizer. Override the location with `SNAPSHOTS_DIR` or `--snapshot-dir`, set a human-readable name with `--snapshot-label`, or skip snapshot creation with `--no-snapshot`. The visualizer's `Export snapshot` action uses the same storage implementation: in live mode it captures current dashboard data, and in snapshot mode it creates a named copy of the selected snapshot and its summary. The snapshot selector keeps per-profile dashboard data available offline and disables polling until `Live data` is selected again. Run only `docker compose up -d visualizer` to browse saved data without starting CarbonShift.
 

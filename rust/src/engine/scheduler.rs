@@ -537,6 +537,20 @@ impl BatchScheduler {
         }
     }
 
+    /// Validate the configured strategy against this scheduler's registered
+    /// implementations before the service begins accepting requests.
+    pub fn validate_solver_strategy(&self) -> Result<(), String> {
+        let strategy = &self.cfg.solver.solver_strategy;
+        if self.solver_registry.contains(strategy) {
+            return Ok(());
+        }
+
+        Err(format!(
+            "unknown solver strategy {strategy:?}; registered strategies: {}",
+            self.solver_registry.registered_names().join(", ")
+        ))
+    }
+
     /// Virtual elapsed time in seconds (shared with generator and monitor).
     pub fn shared_state_virtual_elapsed_secs(&self) -> f64 {
         self.shared_state.virtual_elapsed_secs()

@@ -110,7 +110,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from compress_per_request import compress_csv_file
+from compress_per_request import compress_file
 
 # ─── path setup ───────────────────────────────────────────────────────────────
 CARBONSHIFT_ROOT = Path(__file__).resolve().parents[2]
@@ -353,9 +353,10 @@ def _per_request_csv_path(run_dir: Path) -> Path:
 
 
 def _compress_per_request_outputs(output_dir: Path) -> None:
-    """Replace final per-request CSVs with gzip files after post-processing."""
-    for path in sorted(output_dir.rglob("per_request.csv")):
-        compress_csv_file(path, overwrite=True)
+    """Replace final per-request CSV and JSON reports with gzip files."""
+    for filename in ("per_request.csv", "per_request.json"):
+        for path in sorted(output_dir.rglob(filename)):
+            compress_file(path, overwrite=True)
 
 
 def _write_output_schema_manifest(output_dir: Path, schema_name: str) -> None:

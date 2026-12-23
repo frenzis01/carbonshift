@@ -433,6 +433,19 @@ pub struct SolverRegistry {
 }
 
 impl SolverRegistry {
+    /// Check whether a strategy name is present, using the same
+    /// case-insensitive normalization as runtime creation.
+    pub fn contains(&self, name: &str) -> bool {
+        self.factories.contains_key(&normalize_name(name))
+    }
+
+    /// Return the registered strategy names in stable order for diagnostics.
+    pub fn registered_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.factories.keys().cloned().collect();
+        names.sort_unstable();
+        names
+    }
+
     pub fn register<A, F>(&mut self, name: impl Into<String>, build: F) -> Result<(), SolverError>
     where
         // The algorithm type must not contain non-'static borrowed references.
@@ -706,5 +719,24 @@ mod tests {
             registry.create("missing", scope()),
             Err(SolverError::UnknownEngine(name)) if name == "missing"
         ));
+        assert!(!registry.contains("missing"));
+        assert!(registry.registered_names().is_empty());
+    }
+
+    #[test]
+    fn registry_queries_use_normalized_names_and_stable_order() {
+        let mut registry = SolverRegistry::default();
+        registry
+            .register::<UnitEngine, _>("Zulu", || UnitEngine)
+            .unwrap();
+        registry
+            .register::<UnitEngine, _>("alpha", || UnitEngine)
+            .unwrap();
+
+        assert!(registry.contains(" ALPHA "));
+        assert_eq!(
+            registry.registered_names(),
+            vec!["alpha".to_owned(), "zulu".to_owned()]
+        );
     }
 }

@@ -932,6 +932,9 @@ def plot_policy_saving_by_threshold(
     )
     fig.update_xaxes(
         title_text="Error threshold (%)",
+        tickmode="array",
+        tickvals=[index / 2 for index in range(11)],
+        ticktext=[f"{index / 2:.1f}" for index in range(11)],
         ticksuffix="%",
         tickfont={"size": 13},
         title_font={"size": 16},

@@ -42,6 +42,9 @@
 //!   except via `POST /v1/admin/advance-slot`. In realtime, local engine slot
 //!   zero starts at the current epoch-aligned boundary and advances with wall
 //!   time.
+//! - `CARBONSHIFT_SOLVER_STRATEGY` (default `dp`): registered solver strategy
+//!   name. `2f_replan` selects the `2f` engine with future-assignment
+//!   replanning and automatically limits the scheduler to one solver worker.
 //! - `DISPATCHER_POLL_INTERVAL_MS` (default `200`): how often the dispatcher
 //!   checks for assignments ready to send to the executor; lower it (e.g.
 //!   `20`) for snappier emulation tests.
@@ -68,6 +71,29 @@ fn env_or(name: &str, default: &str) -> String {
 
 fn env_secret(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|s| !s.trim().is_empty())
+}
+
+/// Apply the service-facing strategy name to the engine's solver settings.
+///
+/// Replanning is a mode of the 2F engine rather than a separate registered
+/// solver. Normalize names consistently with the registry so every registered
+/// strategy can be selected and the `2f_replan` alias remains case-insensitive.
+fn configure_solver_strategy(cfg: &mut Config, requested: &str) {
+    let strategy = requested.trim().to_ascii_lowercase();
+    let (engine, replanning) = match strategy.as_str() {
+        "2f_replan" => ("2f", true),
+        "random_slotflav" => ("random_slot", false),
+        "random_flav" => ("arrival_slot", false),
+        _ => (strategy.as_str(), false),
+    };
+    cfg.solver.solver_strategy = engine.to_owned();
+    cfg.solver.replan_future_assignments = replanning;
+    if replanning {
+        cfg.solver.max_batch_solver_parallelism = 1;
+    }
+    cfg.solver.validate_replan().unwrap_or_else(|error| {
+        panic!("invalid CARBONSHIFT_SOLVER_STRATEGY={requested:?}: {error}")
+    });
 }
 
 fn provider_epoch() -> SystemTime {
@@ -110,6 +136,7 @@ async fn main() {
     }
     let manual_clock = env_or("MANUAL_CLOCK", "0") == "1";
     let provider_epoch = provider_epoch();
+    let requested_solver_strategy = env_or("CARBONSHIFT_SOLVER_STRATEGY", "dp");
 
     let mut cfg = Config::default();
     cfg.total_slots = total_slots;
@@ -122,6 +149,14 @@ async fn main() {
     cfg.logging.verbose = false;
     cfg.logging.enable_progress_display = false;
     cfg.logging.enable_solver_logging = env_or("CARBONSHIFT_ENABLE_SOLVER_LOGGING", "0") == "1";
+    configure_solver_strategy(&mut cfg, &requested_solver_strategy);
+    tracing::info!(
+        requested_strategy = %requested_solver_strategy,
+        engine = %cfg.solver.solver_strategy,
+        replanning = cfg.solver.replan_future_assignments,
+        max_parallelism = cfg.solver.max_batch_solver_parallelism,
+        "configured scheduler solver"
+    );
     let cfg = Arc::new(cfg);
 
     match &executor_url {
@@ -183,6 +218,9 @@ async fn main() {
         Arc::clone(&metrics_logger),
         shared_carbon_forecast.clone(),
     );
+    scheduler
+        .validate_solver_strategy()
+        .unwrap_or_else(|error| panic!("invalid CARBONSHIFT_SOLVER_STRATEGY: {error}"));
     // Realtime slot zero is a local horizon index, but its first transition
     // must still land on the same global wall-clock boundary as every peer.
     let realtime_alignment = if manual_clock {
@@ -285,5 +323,82 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => tracing::info!("SIGINT received"),
         _ = terminate => tracing::info!("SIGTERM received"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configure_solver_strategy;
+    use carbonshift_rs::engine::config::Config;
+    use carbonshift_rs::engine::metrics_logger::MetricsLogger;
+    use carbonshift_rs::engine::scheduler::BatchScheduler;
+    use carbonshift_rs::engine::shared_state::SharedState;
+    use std::sync::{Arc, RwLock};
+
+    fn scheduler_for(config: Config) -> BatchScheduler {
+        let forecast = Arc::new(RwLock::new(vec![100.0; config.total_slots as usize]));
+        BatchScheduler::new_with_parallel_profile_batches(
+            SharedState::new(),
+            Arc::new(config),
+            Arc::new(MetricsLogger::new(false, String::new(), String::new())),
+            forecast,
+        )
+    }
+
+    #[test]
+    fn two_f_replan_selects_two_f_and_forces_one_worker() {
+        let mut config = Config::default();
+
+        configure_solver_strategy(&mut config, "2f_replan");
+
+        assert_eq!(config.solver.solver_strategy, "2f");
+        assert!(config.solver.replan_future_assignments);
+        assert_eq!(config.solver.max_batch_solver_parallelism, 1);
+        assert!(config.solver.validate_replan().is_ok());
+    }
+
+    #[test]
+    fn ordinary_two_f_does_not_enable_replanning() {
+        let mut config = Config::default();
+
+        configure_solver_strategy(&mut config, "2f");
+
+        assert_eq!(config.solver.solver_strategy, "2f");
+        assert!(!config.solver.replan_future_assignments);
+        assert_eq!(config.solver.max_batch_solver_parallelism, 12);
+    }
+
+    #[test]
+    fn registered_backend_strategies_are_available_to_the_service() {
+        let mut config = Config::default();
+        configure_solver_strategy(&mut config, "ant_colony");
+
+        let scheduler = scheduler_for(config);
+
+        assert!(scheduler.validate_solver_strategy().is_ok());
+    }
+
+    #[test]
+    fn unknown_strategy_error_lists_backend_registry_names() {
+        let mut config = Config::default();
+        configure_solver_strategy(&mut config, "not_a_solver");
+
+        let error = scheduler_for(config)
+            .validate_solver_strategy()
+            .unwrap_err();
+
+        assert!(error.contains("registered strategies"));
+        assert!(error.contains("ant_colony"));
+    }
+
+    #[test]
+    fn nshift_random_strategy_names_map_to_the_registered_engines() {
+        let mut config = Config::default();
+
+        configure_solver_strategy(&mut config, "random_slotflav");
+        assert_eq!(config.solver.solver_strategy, "random_slot");
+
+        configure_solver_strategy(&mut config, "random_flav");
+        assert_eq!(config.solver.solver_strategy, "arrival_slot");
     }
 }

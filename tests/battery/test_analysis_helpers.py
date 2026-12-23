@@ -304,6 +304,32 @@ def test_display_by_scenario_keeps_threshold_at_one_decimal(monkeypatch):
     assert "1.23" in table_html
 
 
+def test_policy_saving_plot_uses_fixed_threshold_ticks(monkeypatch):
+    monkeypatch.setattr(analysis_helpers, "_display", lambda _: None)
+    summary = pd.DataFrame(
+        {
+            "thresh": [0.0, 0.5, 1.0, 5.0],
+            "policy": ["dp"] * 4,
+            "mean_carb_saving": [10.0, 20.0, 30.0, 40.0],
+        }
+    )
+    analysis = {
+        "scenario_summary": pd.DataFrame(),
+        "overall_summary": summary,
+        "run_id": "T40",
+    }
+
+    figure = analysis_helpers.plot_policy_saving_by_threshold(analysis)
+
+    assert figure.layout.xaxis.tickmode == "array"
+    assert list(figure.layout.xaxis.tickvals) == [
+        index / 2 for index in range(11)
+    ]
+    assert list(figure.layout.xaxis.ticktext) == [
+        f"{index / 2:.1f}" for index in range(11)
+    ]
+
+
 def test_setting_scenario_color_source_rebuilds_a_stale_palette(monkeypatch):
     scenario_ids = [
         "scen_1500_92_FLAT_IP_L",

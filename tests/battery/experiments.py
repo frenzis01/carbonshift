@@ -27,7 +27,7 @@ from typing import Any, Dict, Optional, Tuple
 # Change these when tuning changes your mind; every experiment that refers to
 # BEST follows.
 BEST: Dict[str, Any] = {
-    "dp_batch_size": 1,
+    "dp_batch_size": 4,
     "twof_batch_size": 200,
     "swarm_batch_size": 8,
     "aco": (10, 3),          # (n_ants, n_iterations)
@@ -205,6 +205,13 @@ EXPERIMENTS: Dict[str, Experiment] = {
     "23": replace(_cap_compare((1.0, 1.75)), title="CAP4", description="Cap tiers at 1x and 1.75x the average load."),
     # ── full comparison across patterns ──────────────────────────────────────
     "30": Experiment("Full compare", _COMPARE_DESC, pattern="IP", phases=_swarm_phases(), thresholds=(2.0,)),
+    "30b": Experiment(
+        "Full compare (DP N=1)",
+        "Repeat test 30 with DP batch size 1.",
+        pattern="IP",
+        phases=_swarm_phases({"dp": dp(1)}),
+        thresholds=(2.0,),
+    ),
     "31": Experiment("Full compare", _COMPARE_DESC, pattern="PO", phases=_swarm_phases(), thresholds=(2.0,)),
     "32": Experiment("Full compare", _COMPARE_DESC, pattern="PS", phases=_swarm_phases(), thresholds=(2.0,)),
     "33": Experiment("Full compare", _COMPARE_DESC, pattern="FLAT", phases=_swarm_phases(), thresholds=(2.0,)),

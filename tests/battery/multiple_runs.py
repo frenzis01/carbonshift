@@ -61,6 +61,7 @@ above without editing any constant:
     python tests/battery/multiple_runs.py --test 21 --dry-run   # show, write nothing
     python tests/battery/multiple_runs.py --test 21             # run it
     python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+    python tests/battery/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
 `--dry-run` prints the elected settings and writes the config each run would
 use to a temporary folder outside the repository; `battery_config.json` is not
 touched. A summary of the key settings is always printed before running.

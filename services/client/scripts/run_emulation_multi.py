@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Run a multi-slot fake-time emulation against running client services.
 
-By default, NER and question-answering plans are sent to clients on ports 8100
-and 8101. Additional clients can be configured with repeated --client-url and
---task options. Requires the provider, CarbonShift, and executor in
-manual-clock mode (see README.md "Emulazione a tempo fittizio").
+By default, text-generation, question-answering, and NER plans are sent to
+three clients on ports 8100, 8101, and 8102. Additional clients can be
+configured with repeated --client-url and --task options. Requires the
+provider, CarbonShift, and executor in manual-clock mode (see README.md
+"Manual-clock emulation").
 
 Usage:
     python scripts/run_emulation_multi.py --slots 4 --per-slot 3
@@ -146,8 +147,14 @@ def _provider_advance_error(response: requests.Response, step: int | str) -> str
     )
 
 
-DEFAULT_CLIENT_URLS = ("http://localhost:8100", "http://localhost:8101")
-DEFAULT_TASKS = ("ner", "question_answering")
+DEFAULT_CLIENT_URLS = tuple(
+    url.strip()
+    for url in os.environ.get(
+        "EMULATION_CLIENT_URLS",
+        "http://localhost:8100,http://localhost:8101,http://localhost:8102",
+    ).split(",")
+)
+DEFAULT_TASKS = ("text_generation", "question_answering", "ner")
 
 
 @dataclass(frozen=True)

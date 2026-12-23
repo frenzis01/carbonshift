@@ -8,9 +8,9 @@ does not alter emulation plans or live service behavior.
 ## Named experiments (`--test`)
 
 `experiments.py` holds one entry per row of the test table (indices `00`
-to `54`, plus `04b`). It sits on top of `multiple_runs.py`: running the script
-without arguments behaves exactly as before, driven by its constants and
-`battery_config.json`.
+to `54`, plus `04b` and `30b`). It sits on top of `multiple_runs.py`: running
+the script without arguments behaves exactly as before, driven by its
+constants and `battery_config.json`.
 
 ```sh
 python tests/battery/multiple_runs.py --list                  # the catalogue
@@ -18,6 +18,8 @@ python tests/battery/multiple_runs.py --test 21 --dry-run     # show the setting
 python tests/battery/multiple_runs.py --test 21               # run it
 python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
 python tests/battery/multiple_runs.py --test 30 --set pattern=PS --set phases.2f.online_batch_sizes=[100,200]
+python tests/battery/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
+python tests/battery/multiple_runs.py --test 30b # full compare with DP batch size 1
 python tests/battery/multiple_runs.py --test 30 --phase dp 2f # only some phases
 ```
 
@@ -170,11 +172,11 @@ and any run whose final result files were already written, are preserved.
 ## Compressed per-request reports
 
 After trimming and recomputing metrics, `run_battery.py` stores each final
-`per_request.csv` as `per_request.csv.gz`; `multiple_runs.py` inherits this
-behavior. The plain CSV is removed after successful compression. The assignment
-notebook accepts both compressed outputs and older plain CSV results. To convert
-an existing results tree, first preview it, then use `--safe-run` to test one
-file while retaining the original:
+`per_request.csv` and `per_request.json` as `.gz` files; `multiple_runs.py`
+inherits this behavior. The plain files are removed after successful
+compression. The assignment notebook accepts compressed CSVs and older plain
+CSV results. To convert an existing results tree, first preview it, then use
+`--safe-run` to test one file while retaining the original:
 
 ```sh
 python tests/battery/compress_per_request.py --dry-run
@@ -182,11 +184,11 @@ python tests/battery/compress_per_request.py --safe-run
 python tests/battery/compress_per_request.py
 ```
 
-Normal mode recursively converts all matching files and removes each original
-only after its gzip copy has been written successfully. Existing `.csv.gz`
-targets are not overwritten by this utility; those source files are reported as
-failed and left in place. To restore plain CSVs, use `--decompress`; the dry-run
-and safe-run options also work in this mode:
+Normal mode recursively converts all matching CSV and JSON reports and removes
+each original only after its gzip copy has been written successfully. Existing
+compressed targets are not overwritten by this utility; those source files are
+reported as failed and left in place. To restore plain reports, use
+`--decompress`; the dry-run and safe-run options also work in this mode:
 
 ```sh
 python tests/battery/compress_per_request.py --decompress --dry-run
@@ -194,8 +196,8 @@ python tests/battery/compress_per_request.py --decompress --safe-run
 python tests/battery/compress_per_request.py --decompress
 ```
 
-Decompression removes each `.csv.gz` only after a valid `.csv` has been written.
-Existing plain CSV targets are not overwritten.
+Decompression removes each `.gz` only after the plain file has been written.
+Existing plain-file targets are not overwritten.
 
 ## Offline strategies
 
