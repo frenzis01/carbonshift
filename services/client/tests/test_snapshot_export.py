@@ -80,7 +80,10 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert record["summary_filename"].endswith("_summary.json")
     captured_at = datetime.fromisoformat(record["captured_at_utc"].replace("Z", "+00:00"))
     local_captured_at = captured_at.astimezone(ZoneInfo("Europe/Rome"))
-    assert record["snapshot_filename"].startswith(local_captured_at.strftime("%H%M_%S"))
+    assert record["snapshot_filename"] == (
+        f"evening-run_{local_captured_at.strftime('%H%M_%S')}_{record['snapshot_id']}_snapshot.json"
+    )
+    assert len(record["snapshot_id"]) == 6
 
     snapshot, summary = load_snapshot(tmp_path, record["snapshot_id"])
     assert set(snapshot["views"]["by_profile"]) == {"profile-a", "profile-b"}

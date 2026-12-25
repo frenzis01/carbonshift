@@ -167,6 +167,9 @@ pub struct ServiceConfig {
     /// How long `POST /v1/requests` waits for the solver to assign a slot
     /// before returning a `pending` response instead of `scheduled`.
     pub submit_wait_timeout_secs: f64,
+    /// Maximum time the provider's close-slot request waits for due executor
+    /// callbacks after pending work has been flushed and dispatched.
+    pub slot_close_drain_timeout_secs: u64,
     /// Allow `callback_url`s pointing at loopback/private addresses
     /// (otherwise rejected as a basic SSRF guard). Only for local testing.
     pub allow_private_callbacks: bool,
@@ -692,6 +695,7 @@ mod tests {
                 executor_url: None,
                 self_base_url: "http://localhost:0".to_string(),
                 submit_wait_timeout_secs: 0.2,
+                slot_close_drain_timeout_secs: 120,
                 allow_private_callbacks: false,
                 api_key: None,
                 executor_token: None,

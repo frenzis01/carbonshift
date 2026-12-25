@@ -54,7 +54,7 @@ curl -X POST localhost:9100/v1/advance-slot -H 'Content-Type: application/json' 
 | `PROVIDER_CLIENT_URLS` | *(unset)* | Comma-separated client URLs to notify; each client is added as an ordered producer peer |
 | `EXECUTOR_URL` | *(empty)* | Optional second peer to notify |
 | `PROVIDER_NOTIFY_MAX_ATTEMPTS` | `3` | Retries per peer |
-| `PROVIDER_NOTIFY_TIMEOUT_SECONDS` | `125` | Per-notification timeout; keep it above the expected slot-drain duration |
+| `PROVIDER_NOTIFY_TIMEOUT_SECONDS` | `125` standalone (`660` in Compose) | Per-notification timeout; keep it longer than CarbonShift's slot-close drain timeout |
 | `PROVIDER_GENERATOR_SEED` | `26` | Synthetic curve seed |
 
 ## Tests

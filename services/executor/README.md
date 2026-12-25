@@ -14,7 +14,7 @@ The executor supports three task types and three flavours each, following the sa
 | `ner` | `dslim/distilbert-NER` (~260MB) | `dslim/bert-base-NER` (~430MB) | `dslim/bert-large-NER` (~1.3GB) |
 | `question_answering` | `distilbert-base-cased-distilled-squad` (~260MB) | `deepset/bert-base-uncased-squad2` (~430MB) | `deepset/bert-large-uncased-whole-word-masking-squad2` (~1.3GB) |
 
-Approximate disk sizes use fp32 weights; on a GPU, fp16 inference uses about half that memory. A 3 GB GTX 1060 cannot fit all nine models in VRAM simultaneously, so the executor keeps a small LRU cache (`EXECUTOR_MAX_LOADED_MODELS`, default 2 concurrently loaded models) and loads other models on demand, evicting the least recently used one. This is not a concern on CPU, though inference is slower.
+Approximate disk sizes use fp32 weights; on a GPU, fp16 inference uses about half that memory. A 3 GB GTX 1060 cannot fit all nine models in VRAM simultaneously, so the executor keeps a small LRU cache (`EXECUTOR_MAX_LOADED_MODELS`, default 3 concurrently loaded models) and loads other models on demand, evicting the least recently used one. This is not a concern on CPU, though inference is slower. The Docker Compose emulation stack defaults this cache to 9 to avoid reload thrashing during three-task comparisons; this is intended for hosts with enough RAM and may be unsuitable for the GTX 1060.
 
 ## Setup
 
@@ -51,7 +51,7 @@ All environment variables are optional:
 |---|---|---|
 | `EXECUTOR_HOST` / `EXECUTOR_PORT` | `0.0.0.0` / `9000` | HTTP bind address (used only when started with `python -m app`; with `uvicorn`, pass `--host` and `--port`). |
 | `EXECUTOR_DEVICE` | `auto` | `auto`, `cpu`, or `cuda`. |
-| `EXECUTOR_MAX_LOADED_MODELS` | `2` | Number of model pipelines to keep in RAM/VRAM at once. |
+| `EXECUTOR_MAX_LOADED_MODELS` | `3` (`9` in Compose) | Number of model pipelines to keep in RAM/VRAM at once. |
 | `EXECUTOR_POLL_INTERVAL_SECONDS` | `0.5` | Queue polling interval when empty or when jobs are not yet due. |
 | `EXECUTOR_METRICS_PATH` | `data/metrics.jsonl` | Append-only JSONL metrics file. |
 | `EXECUTOR_CALLBACK_TIMEOUT_SECONDS` | `10` | HTTP timeout for sending callbacks. |
@@ -100,6 +100,14 @@ This uses the exact payload schema sent by CarbonShift's Rust dispatcher (`Execu
 - `GET /health` — liveness.
 
 Every executed job is also appended to `data/metrics.jsonl` (configurable path), independently of HTTP report requests.
+
+`EXECUTOR_MAX_LOADED_MODELS` controls the in-memory pipeline cache (default
+`3` in the executor settings; Compose sets `9` for multi-task emulation to
+avoid repeatedly reloading the three tasks' flavour models). This can use
+substantial RAM. Set `HF_HUB_OFFLINE=1` only after the needed weights have
+been downloaded into the configured Hugging Face cache; the emulation matrix
+launcher enables offline mode by default and accepts `HF_HUB_OFFLINE=0` for
+an initial download run.
 
 ## Esempi curl
 

@@ -229,6 +229,7 @@ mod tests {
                 executor_url: None,
                 self_base_url: "http://localhost:8080".to_owned(),
                 submit_wait_timeout_secs: 0.1,
+                slot_close_drain_timeout_secs: 120,
                 allow_private_callbacks: false,
                 api_key: None,
                 executor_token: None,

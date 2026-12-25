@@ -10,6 +10,9 @@
 //!   for tests).
 //! - `SUBMIT_WAIT_TIMEOUT_SECS` (default `5`): how long `POST /v1/requests`
 //!   waits for the solver to assign a slot before replying `202 pending`.
+//! - `SLOT_CLOSE_DRAIN_TIMEOUT_SECS` (default `120`): maximum time
+//!   `POST /v1/admin/close-slot` waits for pending assignments and executor
+//!   callbacks before returning `503`.
 //! - `TOTAL_SLOTS` (default `8640`, i.e. 24h at 10s/slot): planning horizon
 //!   size. The engine currently assumes a bounded horizon (there is no rolling
 //!   window; `GET /ready` signals when to replace the instance) — pick a value large enough for how long the
@@ -114,6 +117,13 @@ async fn main() {
     let submit_wait_timeout_secs: f64 = env_or("SUBMIT_WAIT_TIMEOUT_SECS", "5")
         .parse()
         .expect("SUBMIT_WAIT_TIMEOUT_SECS must be a number");
+    let slot_close_drain_timeout_secs: u64 = env_or("SLOT_CLOSE_DRAIN_TIMEOUT_SECS", "120")
+        .parse()
+        .expect("SLOT_CLOSE_DRAIN_TIMEOUT_SECS must be an integer");
+    assert!(
+        slot_close_drain_timeout_secs > 0,
+        "SLOT_CLOSE_DRAIN_TIMEOUT_SECS must be greater than zero"
+    );
     let total_slots: i32 = env_or("TOTAL_SLOTS", "8640")
         .parse()
         .expect("TOTAL_SLOTS must be an integer");
@@ -239,6 +249,7 @@ async fn main() {
         executor_url,
         self_base_url,
         submit_wait_timeout_secs,
+        slot_close_drain_timeout_secs,
         allow_private_callbacks: env_or("CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS", "0") == "1",
         api_key: env_secret("CARBONSHIFT_API_KEY"),
         executor_token: env_secret("CARBONSHIFT_EXECUTOR_TOKEN"),

@@ -53,6 +53,9 @@ cd "$compose_dir"
 export MANUAL_CLOCK=1
 export SUBMIT_WAIT_TIMEOUT_SECS="${SUBMIT_WAIT_TIMEOUT_SECS:-0.3}"
 export DISPATCHER_POLL_INTERVAL_MS="${DISPATCHER_POLL_INTERVAL_MS:-20}"
+# Model weights must already be present in hf-cache for offline mode. Set
+# HF_HUB_OFFLINE=0 explicitly for an initial run that needs to download them.
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export PROVIDER_CLIENT_URLS="http://client:8100,http://client-2:8100,http://client-3:8100"
 export CARBONSHIFT_SOLVER_STRATEGY="$solver_strategy"
 

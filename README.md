@@ -81,7 +81,7 @@ docker compose up --build
 
 For multi-client emulation, use the `multi-client` Compose profile and the `emulation-multi` runner defined in [`docker-compose.yml`](docker-compose.yml).
 
-Both emulation runners save a chart-ready snapshot and a matching client-summary JSON file under `snapshots/YYYYMMDD/`. The multi-client summary retains labels such as `_1` and `_2`. The visualizer mounts this directory, offers `Live data` and `Choose snapshot` modes, and stops polling while a saved snapshot is selected. The visualizer can also export the currently displayed live or saved data under a custom name; snapshots remain available after CarbonShift stops. The shared `snapshots/` directory is mounted read/write because both the runners and the visualizer's export action can create paired files.
+Both emulation runners save a chart-ready snapshot and a matching client-summary JSON file under `tests/emulation/snapshots/YYYYMMDD/`. Experiment snapshots use an `E<id>` filename prefix and six-character hexadecimal IDs. The multi-client summary retains labels such as `_1` and `_2`. The visualizer mounts this directory, offers `Live data` and `Choose snapshot` modes, and stops polling while a saved snapshot is selected. The visualizer can also export the currently displayed live or saved data under a custom name with the same six-character ID format; snapshots remain available after CarbonShift stops. The shared directory is mounted read/write because both the runners and the visualizer's export action can create paired files. Use `python tests/emulation/run_emulations.py --list` to inspect the matrix, `--dry-run` to preview it, and no experiment IDs to run all rows sequentially.
 
 ## Rust crate
 
@@ -104,6 +104,7 @@ The service reads its settings from environment variables. The ones that matter 
 | `PROVIDER_EPOCH` | `2020-01-01T00:00:00+00:00` | Shared slot-0 anchor for all services. |
 | `MANUAL_CLOCK` | `0` | Freeze the clock until the provider advances it (emulation only). |
 | `CARBONSHIFT_SOLVER_STRATEGY` | `dp` | Selects a registered solver strategy; `2f_replan` selects 2F with replanning and one worker. |
+| `SLOT_CLOSE_DRAIN_TIMEOUT_SECS` | `120` service / `600` Compose | Maximum time CarbonShift waits for due executor callbacks before the provider can advance; Compose gives the provider a longer `PROVIDER_NOTIFY_TIMEOUT_SECONDS` (`660`). |
 | `CARBONSHIFT_API_KEY` | unset | Required as `X-API-Key` on caller routes when set. |
 | `CARBONSHIFT_EXECUTOR_TOKEN` | unset | Required as `X-Executor-Token` on `/v1/callback/*` when set. |
 | `CARBONSHIFT_ALLOW_PRIVATE_CALLBACKS` | `0` | Allow loopback/private callback URLs (local testing). |
@@ -113,6 +114,7 @@ The service reads its settings from environment variables. The ones that matter 
 
 Outbound calls (executor dispatch and caller callbacks) use a 5 s connect and 30 s total timeout and never follow redirects.
 The service defaults to the scheduler settings in `rust/src/engine/config.rs` (solver `dp`). Set `CARBONSHIFT_SOLVER_STRATEGY` to any strategy registered by the backend; the service validates it against that registry at startup and reports the available names on error. `2f_replan` is a service-facing alias that enables future-assignment replanning on the `2f` solver and forces the required single worker.
+The one-command emulation launcher sets `HF_HUB_OFFLINE=1` to avoid repeated Hub requests when cycling the executor model cache; first download all models with `HF_HUB_OFFLINE=0` if they are not cached yet. Compose defaults the executor cache to nine loaded models for multi-task comparisons.
 Code navigation: [codebase guide](rust/CODEBASE_GUIDE.md).
 Solver-specific documentation: [2F algorithm](rust/TWO_F_ALGORITHM.md) and [2F mix search](rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
 

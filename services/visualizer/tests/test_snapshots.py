@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
+import re
 from fastapi.testclient import TestClient
 
 from app import data
 from app import main as main_module
-from common.snapshots import load_snapshot, write_snapshot
+from common.snapshots import default_snapshot_directory, load_snapshot, write_snapshot
 
 
 def _views():
@@ -32,13 +34,23 @@ def _views():
     }
 
 
+def test_default_snapshot_directory_is_under_emulation_tests(monkeypatch):
+    monkeypatch.delenv("SNAPSHOTS_DIR", raising=False)
+
+    assert default_snapshot_directory().parts[-3:] == (
+        "tests",
+        "emulation",
+        "snapshots",
+    )
+
+
 def test_snapshot_api_preserves_profile_selection_and_summary_download(monkeypatch, tmp_path):
     monkeypatch.setattr(main_module.settings, "snapshots_dir", tmp_path)
     record = write_snapshot(
         snapshots_dir=tmp_path,
         views=_views(),
         clients=[{"label": "_1", "task": "ner", "summary": {"completed": 4}}],
-        label="named run",
+        label="E10 named run",
     )
 
     with TestClient(main_module.app) as client:
@@ -51,6 +63,8 @@ def test_snapshot_api_preserves_profile_selection_and_summary_download(monkeypat
 
     assert listed.status_code == 200
     assert listed.json()[0]["snapshot_id"] == record["snapshot_id"]
+    assert re.fullmatch(r"[0-9a-f]{6}", record["snapshot_id"])
+    assert record["snapshot_filename"].startswith("E10-named-run_")
     assert profile_data.status_code == 200
     assert profile_data.json()["indicators"]["qos_profile_id"] == "profile-a"
     assert summary.status_code == 200
@@ -126,6 +140,10 @@ def test_visualizer_export_uses_shared_store_and_can_copy_a_saved_snapshot(
     assert live_export.status_code == 201
     assert copied_export.status_code == 201
     source_id = copied_export.json()["snapshot_id"]
+    assert re.fullmatch(r"[0-9a-f]{6}", first_id)
+    assert re.fullmatch(r"[0-9a-f]{6}", source_id)
+    assert live_export.json()["snapshot_filename"].startswith("live-checkpoint_")
+    assert copied_export.json()["snapshot_filename"].startswith("renamed-checkpoint_")
     copied, summary = load_snapshot(tmp_path, source_id)
     assert copied["label"] == "renamed checkpoint"
     assert copied["source_snapshot_id"] == first_id
@@ -133,6 +151,39 @@ def test_visualizer_export_uses_shared_store_and_can_copy_a_saved_snapshot(
     assert copied["views"]["all"]["profile_catalog"] == _views()["all"]["profile_catalog"]
     assert copied["views"]["by_profile"]["profile-b"]["indicators"]["qos_profile_id"] == "profile-b"
     assert summary["clients"] == []
+
+
+def test_snapshot_reader_keeps_existing_full_uuid_pairs_readable(tmp_path):
+    record = write_snapshot(
+        snapshots_dir=tmp_path,
+        views=_views(),
+        clients=[],
+        label="legacy source",
+    )
+    snapshot_path = next(tmp_path.rglob(record["snapshot_filename"]))
+    summary_path = snapshot_path.with_name(
+        snapshot_path.name.removesuffix("_snapshot.json") + "_summary.json"
+    )
+    legacy_id = "0123456789abcdef0123456789abcdef"
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    snapshot["snapshot_id"] = legacy_id
+    summary["snapshot_id"] = legacy_id
+    snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    legacy_snapshot_path = snapshot_path.with_name(
+        snapshot_path.name.replace(record["snapshot_id"], legacy_id)
+    )
+    legacy_summary_path = summary_path.with_name(
+        summary_path.name.replace(record["snapshot_id"], legacy_id)
+    )
+    snapshot_path.rename(legacy_snapshot_path)
+    summary_path.rename(legacy_summary_path)
+
+    loaded_snapshot, loaded_summary = load_snapshot(tmp_path, legacy_id)
+
+    assert loaded_snapshot["snapshot_id"] == legacy_id
+    assert loaded_summary["snapshot_id"] == legacy_id
 
 
 def test_snapshot_api_hides_profiles_with_zero_requests(monkeypatch, tmp_path):

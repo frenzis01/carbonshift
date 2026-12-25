@@ -25,6 +25,7 @@ fn test_service_cfg() -> ServiceConfig {
         executor_url: None,
         self_base_url: "http://localhost:0".to_string(),
         submit_wait_timeout_secs: 0.2,
+        slot_close_drain_timeout_secs: 120,
         allow_private_callbacks: false,
         api_key: None,
         executor_token: None,
@@ -2471,6 +2472,66 @@ async fn close_slot_waits_for_executor_callbacks_for_due_assignments() {
     let closed = close.await.unwrap();
     assert_eq!(closed.status(), StatusCode::OK);
     assert_eq!(json_body(closed).await["callbacks"], 1);
+    assert_eq!(shared_state.get_current_slot(), 0);
+}
+
+#[tokio::test]
+async fn close_slot_uses_the_configured_drain_timeout() {
+    let mut cfg = test_engine_config();
+    cfg.simulation.manual_clock = true;
+    let cfg = Arc::new(cfg);
+    let slot_minutes = cfg.effective_slot_duration_secs() / 60.0;
+    let shared_state = SharedState::new();
+    let forecast = test_forecast(cfg.total_slots);
+    let mut svc_cfg = test_service_cfg();
+    svc_cfg.executor_url = Some("http://executor/dispatch".to_string());
+    svc_cfg.slot_close_drain_timeout_secs = 1;
+    let state = AppState::new(shared_state.clone(), cfg, svc_cfg, forecast);
+    *state.slot_epoch_offset.lock().unwrap() = Some(100);
+
+    let request_id = 78;
+    shared_state.add_assignments(vec![Assignment::new(
+        request_id,
+        0,
+        "Fast".to_string(),
+        1.0,
+        0.1,
+        20.0,
+        Some(0),
+        Some(0),
+    )]);
+    let mut tracked = TrackedRequest::new(
+        None,
+        serde_json::json!({"task": "text_generation", "input": {}}),
+        1.0,
+        20.0,
+        0,
+        QosProfileId::default_profile(),
+    );
+    tracked.status = carbonshift_rs::service::models::RequestStatus::Dispatched;
+    state.tracked.lock().unwrap().insert(request_id, tracked);
+    let app = build_router(state);
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        app.oneshot(json_request(
+            "POST",
+            "/v1/admin/close-slot",
+            &serde_json::json!({"current_slot": 100, "slot_minutes": slot_minutes}).to_string(),
+        )),
+    )
+    .await
+    .expect("configured one-second close timeout should complete")
+    .unwrap();
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = json_body(response).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("callbacks_pending=1")
+    );
     assert_eq!(shared_state.get_current_slot(), 0);
 }
 

@@ -17,7 +17,9 @@ import requests
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_FORMAT_VERSION = 1
-_SNAPSHOT_ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
+# New snapshots use short IDs, while readers continue accepting full UUIDs
+# already present in saved snapshot directories.
+_SNAPSHOT_ID_PATTERN = re.compile(r"(?:[0-9a-f]{6}|[0-9a-f]{32})\Z")
 _SNAPSHOT_TIMEZONE = ZoneInfo("Europe/Rome")
 
 
@@ -30,7 +32,7 @@ def default_snapshot_directory() -> Path:
     configured_directory = os.environ.get("SNAPSHOTS_DIR")
     if configured_directory:
         return Path(configured_directory)
-    return Path(__file__).resolve().parents[2] / "snapshots"
+    return Path(__file__).resolve().parents[2] / "tests" / "emulation" / "snapshots"
 
 
 def collect_dashboard_views(
@@ -119,20 +121,25 @@ def write_snapshot(
     source: str = "visualizer",
     source_snapshot_id: str | None = None,
 ) -> dict[str, str]:
-    """Atomically publish a pair with Rome-local paths and UTC capture metadata."""
+    """Atomically publish a labelled pair with Rome-local paths and UTC metadata.
+
+    Labels lead the filenames so experiment identifiers such as ``E10`` are
+    easy to scan in a directory listing; the short ID still makes each pair
+    unique, while snapshot documents retain their full UTC capture timestamp.
+    """
     _validate_views(views)
     if not isinstance(clients, list) or any(not isinstance(client, dict) for client in clients):
         raise SnapshotError("snapshot client summaries must be a list of JSON objects")
     if source_snapshot_id is not None and not _SNAPSHOT_ID_PATTERN.fullmatch(source_snapshot_id):
-        raise SnapshotError("source_snapshot_id must be a 32-character lowercase hexadecimal ID")
+        raise SnapshotError("source_snapshot_id must be a 6- or 32-character lowercase hexadecimal ID")
 
     captured_at = datetime.now(timezone.utc)
     captured_at_text = captured_at.isoformat(timespec="microseconds").replace("+00:00", "Z")
     local_captured_at = captured_at.astimezone(_SNAPSHOT_TIMEZONE)
-    snapshot_id = uuid.uuid4().hex
+    snapshot_id = uuid.uuid4().hex[:6]
     date_directory = snapshots_dir / local_captured_at.strftime("%Y%m%d")
     safe_label = _filename_label(label)
-    stem = f"{local_captured_at.strftime('%H%M_%S')}_{safe_label}_{snapshot_id}"
+    stem = f"{safe_label}_{local_captured_at.strftime('%H%M_%S')}_{snapshot_id}"
     snapshot_path = date_directory / f"{stem}_snapshot.json"
     summary_path = date_directory / f"{stem}_summary.json"
 

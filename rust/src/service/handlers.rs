@@ -927,7 +927,8 @@ pub async fn close_slot(
     // The provider's POST remains pending during this loop. Callback traffic
     // uses separate requests to this service and marks each job terminal;
     // there is no follow-up callback from CarbonShift to the provider.
-    let timeout_deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let timeout_deadline = tokio::time::Instant::now()
+        + Duration::from_secs(state.service_cfg.slot_close_drain_timeout_secs);
     loop {
         let (
             unscheduled,
@@ -2365,6 +2366,7 @@ mod tests {
             executor_url: None,
             self_base_url: "http://localhost:0".to_string(),
             submit_wait_timeout_secs: 0.2,
+            slot_close_drain_timeout_secs: 120,
             allow_private_callbacks: false,
             api_key: None,
             executor_token: None,
@@ -2400,6 +2402,7 @@ mod tests {
             executor_url: None,
             self_base_url: "http://localhost:0".to_string(),
             submit_wait_timeout_secs: 0.2,
+            slot_close_drain_timeout_secs: 120,
             allow_private_callbacks: false,
             api_key: None,
             executor_token: None,

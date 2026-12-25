@@ -17,6 +17,9 @@ services:
       PROVIDER_EPOCH: "${PROVIDER_EPOCH:-2020-01-01T00:00:00+00:00}"
       MANUAL_CLOCK: "${MANUAL_CLOCK:-1}"
       CARBONSHIFT_SOLVER_STRATEGY: "${CARBONSHIFT_SOLVER_STRATEGY:-dp}"
+      # The close-slot barrier waits for every due executor callback. Keep the
+      # provider's HTTP timeout below longer than this server-side drain cap.
+      SLOT_CLOSE_DRAIN_TIMEOUT_SECS: "${SLOT_CLOSE_DRAIN_TIMEOUT_SECS:-600}"
       DISPATCHER_POLL_INTERVAL_MS: "${DISPATCHER_POLL_INTERVAL_MS:-200}"
       # Lower this (e.g. 0.3) when MANUAL_CLOCK=1: submissions routinely
       # aren't scheduled within the default 5s poll in emulation mode, so
@@ -38,6 +41,10 @@ services:
       TZ: "${TZ:-UTC}"
       EXECUTOR_MANUAL_CLOCK: "${MANUAL_CLOCK:-1}"
       EXECUTOR_SLOT_MINUTES: "${EXECUTOR_SLOT_MINUTES:-60}"
+      EXECUTOR_MAX_LOADED_MODELS: "${EXECUTOR_MAX_LOADED_MODELS:-9}"
+      # The emulation launcher defaults this to 1 after model weights have
+      # been downloaded; leave it configurable for first-time model downloads.
+      HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
       # Shadow Accurate-flavour pass per request, for empirical baseline
       # execution time + model-vs-model quality_score (see executor/README.md).
       EXECUTOR_COMPUTE_QUALITY_BASELINE: "${EXECUTOR_COMPUTE_QUALITY_BASELINE:-1}"
@@ -137,7 +144,7 @@ services:
       PROVIDER_GENERATOR_CYCLE_SLOTS: "${PROVIDER_GENERATOR_CYCLE_SLOTS:-}"
       PROVIDER_EPOCH: "${PROVIDER_EPOCH:-2020-01-01T00:00:00+00:00}"
       PROVIDER_MANUAL_CLOCK: "${MANUAL_CLOCK:-1}"
-      PROVIDER_NOTIFY_TIMEOUT_SECONDS: "${PROVIDER_NOTIFY_TIMEOUT_SECONDS:-180}"
+      PROVIDER_NOTIFY_TIMEOUT_SECONDS: "${PROVIDER_NOTIFY_TIMEOUT_SECONDS:-660}"
       CARBONSHIFT_URL: http://carbonshift:8080
       CLIENT_URL: http://client:8100
       PROVIDER_CLIENT_URLS: "${PROVIDER_CLIENT_URLS:-}"
@@ -163,8 +170,8 @@ services:
       PROVIDER_URL: http://provider:9100
       SNAPSHOTS_DIR: /snapshots
     volumes:
-      # The visualizer writes named exports and reads the same persistent archive.
-      - ./snapshots:/snapshots
+      # Share saved emulation snapshots with the test runner and later dashboard sessions.
+      - ./tests/emulation/snapshots:/snapshots
 
   # One-off runners for fake-time emulation (see client/README.md
   # "Manual-clock emulation"). Not started by `docker compose up`
@@ -197,7 +204,7 @@ services:
       CLIENT_QOS_PROFILE_THRESHOLD_POSITION: "${CLIENT_QOS_PROFILE_THRESHOLD_POSITION:-0.75}"
       CLIENT_QOS_PROFILE_DEFINITIONS_PATH: "${CLIENT_QOS_PROFILE_DEFINITIONS_PATH:-}"
     volumes:
-      - ./snapshots:/snapshots
+      - ./tests/emulation/snapshots:/snapshots
     entrypoint:
       - python3
       - scripts/run_emulation.py
@@ -243,7 +250,7 @@ services:
       - --provider-url
       - http://provider:9100
     volumes:
-      - ./snapshots:/snapshots
+      - ./tests/emulation/snapshots:/snapshots
 
 volumes:
   hf-cache:
