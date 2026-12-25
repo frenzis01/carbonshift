@@ -77,9 +77,12 @@ struct SchedulerStats {
     solver_runs: u64,
     solver_total_time_ms: f64,
     solver_total_requests: u64,
+    solver_total_batch_requests: u64,
     last_solver_elapsed_ms: f64,
     min_solver_elapsed_ms: f64,
     max_solver_elapsed_ms: f64,
+    min_solver_batch_size: usize,
+    max_solver_batch_size: usize,
     peak_concurrent_workers: usize,
     /// Integral of active worker count over scheduler wall time, in worker-seconds.
     worker_time_area_secs: f64,
@@ -257,6 +260,11 @@ pub struct SchedulerStatistics {
     pub total_scheduled: u64,
     /// Number of solver runs recorded after a batch commits successfully.
     pub solver_runs: u64,
+    /// Sum of successful solver invocation durations, in milliseconds.
+    ///
+    /// Parallel batch runs overlap, so this accumulated compute duration can
+    /// exceed the scheduler's wall-clock runtime.
+    pub total_solver_time_ms: f64,
     /// Duration of the most recent solver invocation, in milliseconds.
     pub last_solver_elapsed_ms: f64,
     /// Shortest successful solver invocation, in milliseconds.
@@ -267,6 +275,16 @@ pub struct SchedulerStatistics {
     pub avg_solver_ms_per_batch: f64,
     /// Total solver time divided by newly scheduled requests.
     pub avg_solver_ms_per_request: f64,
+    /// Total solver time divided by all requests presented to solver runs,
+    /// including previously committed requests that were replanned.
+    pub avg_solver_ms_per_solver_input_request: f64,
+    /// Arithmetic mean number of requests in each successful solver input.
+    /// Replanned requests count each time they are solved again.
+    pub avg_solver_batch_size: f64,
+    /// Smallest successful solver input size; zero means no successful runs.
+    pub min_solver_batch_size: usize,
+    /// Largest successful solver input size.
+    pub max_solver_batch_size: usize,
     /// Workers currently solving batches.
     pub active_batch_workers: usize,
     /// Configured upper bound on parallel batch workers.
@@ -275,6 +293,77 @@ pub struct SchedulerStatistics {
     pub peak_concurrent_workers: usize,
     /// Time-weighted average worker count while at least one batch worker is active.
     pub avg_concurrent_workers: f64,
+}
+
+/// Read-only handle for exposing live scheduler metrics outside the engine.
+///
+/// The service stores this handle rather than sharing ownership of the
+/// scheduler thread itself; each request reads one consistent counter
+/// snapshot under the scheduler's existing state lock.
+#[derive(Clone)]
+pub struct SchedulerStatisticsReader {
+    mutable: Arc<Mutex<SchedulerMutableState>>,
+    max_batch_parallelism: usize,
+}
+
+impl SchedulerStatisticsReader {
+    /// Return current cumulative solver timings and worker statistics.
+    pub fn snapshot(&self) -> SchedulerStatistics {
+        let mutable = self.mutable.lock().unwrap();
+        snapshot_statistics(&mutable, self.max_batch_parallelism, Instant::now())
+    }
+}
+
+fn snapshot_statistics(
+    mutable: &SchedulerMutableState,
+    max_batch_parallelism: usize,
+    now: Instant,
+) -> SchedulerStatistics {
+    let runs = mutable.stats.solver_runs;
+    let time_ms = mutable.stats.solver_total_time_ms;
+    let new_requests = mutable.stats.solver_total_requests;
+    let solver_input_requests = mutable.stats.solver_total_batch_requests;
+    SchedulerStatistics {
+        batches_processed: mutable.stats.batches_processed,
+        total_scheduled: mutable.stats.total_scheduled,
+        solver_runs: runs,
+        total_solver_time_ms: time_ms,
+        last_solver_elapsed_ms: mutable.stats.last_solver_elapsed_ms,
+        min_solver_elapsed_ms: if runs > 0 {
+            mutable.stats.min_solver_elapsed_ms
+        } else {
+            0.0
+        },
+        max_solver_elapsed_ms: mutable.stats.max_solver_elapsed_ms,
+        avg_solver_ms_per_batch: if runs > 0 { time_ms / runs as f64 } else { 0.0 },
+        avg_solver_ms_per_request: if new_requests > 0 {
+            time_ms / new_requests as f64
+        } else {
+            0.0
+        },
+        avg_solver_ms_per_solver_input_request: if solver_input_requests > 0 {
+            time_ms / solver_input_requests as f64
+        } else {
+            0.0
+        },
+        avg_solver_batch_size: if runs > 0 {
+            solver_input_requests as f64 / runs as f64
+        } else {
+            0.0
+        },
+        min_solver_batch_size: if runs > 0 {
+            mutable.stats.min_solver_batch_size
+        } else {
+            0
+        },
+        max_solver_batch_size: mutable.stats.max_solver_batch_size,
+        active_batch_workers: mutable.active_workers,
+        max_batch_parallelism,
+        peak_concurrent_workers: mutable.stats.peak_concurrent_workers,
+        avg_concurrent_workers: mutable
+            .stats
+            .average_concurrent_workers(mutable.active_workers, now),
+    }
 }
 
 // ─── BatchScheduler ──────────────────────────────────────────────────────────
@@ -510,30 +599,19 @@ impl BatchScheduler {
     /// worker concurrency is averaged over elapsed scheduler wall time.
     pub fn get_statistics(&self) -> SchedulerStatistics {
         let m = self.mutable.lock().unwrap();
-        let runs = m.stats.solver_runs;
-        let time_ms = m.stats.solver_total_time_ms;
-        let reqs = m.stats.solver_total_requests;
-        // Derive averages from accumulated totals rather than maintaining
-        // counters on every worker completion; zero-run cases have no average.
-        SchedulerStatistics {
-            batches_processed: m.stats.batches_processed,
-            total_scheduled: m.stats.total_scheduled,
-            solver_runs: runs,
-            last_solver_elapsed_ms: m.stats.last_solver_elapsed_ms,
-            min_solver_elapsed_ms: if runs > 0 {
-                m.stats.min_solver_elapsed_ms
-            } else {
-                0.0
-            },
-            max_solver_elapsed_ms: m.stats.max_solver_elapsed_ms,
-            avg_solver_ms_per_batch: if runs > 0 { time_ms / runs as f64 } else { 0.0 },
-            avg_solver_ms_per_request: if reqs > 0 { time_ms / reqs as f64 } else { 0.0 },
-            active_batch_workers: m.active_workers,
+        snapshot_statistics(
+            &m,
+            self.cfg.solver.max_batch_solver_parallelism,
+            Instant::now(),
+        )
+    }
+
+    /// Create a cheap reader that can be stored by the live service for its
+    /// `/v1/stats` endpoint without owning or controlling this scheduler.
+    pub fn statistics_reader(&self) -> SchedulerStatisticsReader {
+        SchedulerStatisticsReader {
+            mutable: Arc::clone(&self.mutable),
             max_batch_parallelism: self.cfg.solver.max_batch_solver_parallelism,
-            peak_concurrent_workers: m.stats.peak_concurrent_workers,
-            avg_concurrent_workers: m
-                .stats
-                .average_concurrent_workers(m.active_workers, Instant::now()),
         }
     }
 
@@ -1394,6 +1472,7 @@ fn batch_worker_entry(
         0.0
     };
     let solver_mode = runtime.engine_name().to_owned();
+    let solver_batch_size = solve_input.requests.len();
 
     // Update scheduler counters and capture this run's unique sequence number.
     let run_sequence = {
@@ -1401,15 +1480,20 @@ fn batch_worker_entry(
         if g.stats.solver_runs == 0 {
             g.stats.min_solver_elapsed_ms = elapsed_ms;
             g.stats.max_solver_elapsed_ms = elapsed_ms;
+            g.stats.min_solver_batch_size = solver_batch_size;
+            g.stats.max_solver_batch_size = solver_batch_size;
         } else {
             g.stats.min_solver_elapsed_ms = g.stats.min_solver_elapsed_ms.min(elapsed_ms);
             g.stats.max_solver_elapsed_ms = g.stats.max_solver_elapsed_ms.max(elapsed_ms);
+            g.stats.min_solver_batch_size = g.stats.min_solver_batch_size.min(solver_batch_size);
+            g.stats.max_solver_batch_size = g.stats.max_solver_batch_size.max(solver_batch_size);
         }
         g.stats.solver_runs += 1;
         g.stats.batches_processed += 1;
         g.stats.total_scheduled += assigned_count as u64;
         g.stats.solver_total_time_ms += elapsed_ms;
         g.stats.solver_total_requests += assigned_count as u64;
+        g.stats.solver_total_batch_requests += solver_batch_size as u64;
         g.stats.last_solver_elapsed_ms = elapsed_ms;
         g.stats.solver_runs
     };

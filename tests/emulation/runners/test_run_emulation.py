@@ -1,7 +1,12 @@
 """Emulation's optional global capacity tiers retain the old workload ladder."""
 from __future__ import annotations
 
-from scripts.run_emulation import build_capacity_tiers
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_emulation import build_capacity_tiers
 
 
 def test_capacity_tiers_scale_from_requests_per_slot():

@@ -1,6 +1,6 @@
 # End-to-end emulation experiments
 
-This directory owns the emulation experiment catalogue and the script that runs it. The actual Compose/client runner remains in `services/client/scripts/run_emulation_test.sh`, where it is coupled to the client plan builder and Docker service topology. Compose remains at the project root because it defines the services themselves.
+This directory owns the emulation experiment catalogue, both Python plan runners, and the shell launcher. The runners import client application helpers from `services/client/app`; Compose bind-mounts them into the existing client-based one-off image, which already includes those dependencies. Compose remains at the project root because it defines the services themselves.
 
 Run commands from the `carbonshift/` repository root:
 
@@ -33,7 +33,7 @@ The source of truth is the `EXPERIMENTS` dictionary in `run_emulations.py`. Its 
 | 32 | TEXT, QA, NER | 3 | CarbonShift-DP |
 | 33 | TEXT, QA, NER | 3 | Bandit |
 
-Each experiment starts a fresh manual-clock stack using the launcher and saves a uniquely labelled snapshot named with `E<experiment-id>` first (for example, `E10_...`). New snapshot IDs are six hexadecimal characters. The runner continues to the remaining experiments if one fails, then exits with a non-zero status and lists failed IDs. Model downloads are retained in the Docker `hf-cache` volume.
+Each experiment starts a fresh manual-clock stack using `runners/run_emulation_test.sh` and saves a uniquely labelled snapshot named with `E<experiment-id>` first (for example, `E10_...`). New snapshot IDs are six hexadecimal characters. Each client's saved summary includes a live `scheduler.solver_timing` section with cumulative successful solver time, average milliseconds per batch and per solver input request, and average/minimum/maximum solver input size. Replanned requests are counted each time they are included in a solve. For multi-client runs, this is one fleet-wide scheduler measurement repeated in each client summary; do not sum the copies. The runner continues to the remaining experiments if one fails, then exits with a non-zero status and lists failed IDs. Model downloads are retained in the Docker `hf-cache` volume.
 
 The launcher uses Hugging Face offline mode by default to avoid repeated network lookups and rate limiting when the executor switches models. On a fresh cache, perform an initial run with `HF_HUB_OFFLINE=0`; after the required task/flavour model weights have downloaded, subsequent runs use offline mode. Compose allows up to nine loaded model pipelines for the three-task comparison; this reduces cache thrashing but can require several gigabytes of RAM.
 

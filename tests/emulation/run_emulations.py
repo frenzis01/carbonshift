@@ -11,7 +11,7 @@ from typing import Any
 
 
 CARBONSHIFT_ROOT = Path(__file__).resolve().parents[2]
-RUNNER = Path("services/client/scripts/run_emulation_test.sh")
+RUNNER = Path("tests/emulation/runners/run_emulation_test.sh")
 SNAPSHOTS_DIR = CARBONSHIFT_ROOT / "tests" / "emulation" / "snapshots"
 
 # Keep the matrix here as the single source of truth for experiment IDs,

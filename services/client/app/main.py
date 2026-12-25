@@ -270,6 +270,7 @@ def _scheduler_snapshot() -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "global_error_avg": None,
         "global_error_count": None,
+        "solver_timing": None,
         "profiles": {},
     }
     try:
@@ -277,6 +278,7 @@ def _scheduler_snapshot() -> dict[str, Any]:
         global_error_avg = stats.get("global_error_avg")
         snapshot["global_error_avg"] = round(global_error_avg, 2) if global_error_avg is not None else None
         snapshot["global_error_count"] = stats.get("global_error_count")
+        snapshot["solver_timing"] = stats.get("solver_timing")
     except CarbonshiftError:
         logger.warning("failed to fetch carbonshift /v1/stats for metrics/summary", exc_info=True)
 

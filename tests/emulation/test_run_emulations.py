@@ -37,7 +37,7 @@ def test_command_uses_each_task_and_unique_snapshot_label():
 
     assert command[:4] == [
         "bash",
-        "services/client/scripts/run_emulation_test.sh",
+        "tests/emulation/runners/run_emulation_test.sh",
         "--solver-strategy",
         "2f_replan",
     ]

@@ -172,6 +172,15 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     monkeypatch.setattr(main_module, "get_stats", lambda: {
         "global_error_avg": 12.3,
         "global_error_count": 7,
+        "solver_timing": {
+            "solver_runs": 10,
+            "cumulative_solver_time_ms": 125.0,
+            "avg_solver_ms_per_batch": 12.5,
+            "avg_solver_ms_per_solver_input_request": 2.5,
+            "average_batch_size": 5.0,
+            "min_batch_size": 1,
+            "max_batch_size": 12,
+        },
     })
     monkeypatch.setattr(main_module, "get_qos_profile", lambda profile_id: {
         "task_kind": "question_answering",
@@ -184,6 +193,12 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     scheduler = client.get("/metrics/summary").json()["scheduler"]
     assert scheduler["global_error_avg"] == 12.3
     assert scheduler["global_error_count"] == 7
+    assert scheduler["solver_timing"]["cumulative_solver_time_ms"] == 125.0
+    assert scheduler["solver_timing"]["avg_solver_ms_per_batch"] == 12.5
+    assert scheduler["solver_timing"]["avg_solver_ms_per_solver_input_request"] == 2.5
+    assert scheduler["solver_timing"]["average_batch_size"] == 5.0
+    assert scheduler["solver_timing"]["min_batch_size"] == 1
+    assert scheduler["solver_timing"]["max_batch_size"] == 12
     assert scheduler["profiles"]["question-answering-calibrated-v1"]["error_semantics"] == "word-overlap-f1-v1"
 
 

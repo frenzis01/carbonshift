@@ -404,6 +404,63 @@ async fn stats_reports_tracked_request_counts() {
 }
 
 #[tokio::test]
+async fn stats_reports_cumulative_solver_time_and_batch_size_distribution() {
+    let mut cfg = test_engine_config();
+    cfg.solver.batch_size = 1;
+    cfg.simulation.manual_clock = true;
+    let cfg = Arc::new(cfg);
+    let shared_state = SharedState::new();
+    let forecast = test_forecast(cfg.total_slots);
+    let metrics_logger = Arc::new(MetricsLogger::new(false, String::new(), String::new()));
+    let mut scheduler = BatchScheduler::new_with_parallel_profile_batches(
+        shared_state.clone(),
+        cfg.clone(),
+        metrics_logger,
+        forecast.clone(),
+    );
+    let mut state = AppState::new(shared_state, cfg, test_service_cfg(), forecast);
+    state.set_scheduler_statistics(scheduler.statistics_reader());
+    scheduler.start();
+    let app = build_router(state);
+
+    let submitted = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/v1/requests",
+            r#"{"deadline_seconds": 5}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(submitted.status(), StatusCode::OK);
+
+    let stats = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let timing = json_body(stats).await["solver_timing"].clone();
+    scheduler.stop();
+
+    assert_eq!(timing["solver_runs"], 1);
+    assert!(timing["cumulative_solver_time_ms"].as_f64().unwrap() > 0.0);
+    assert!(timing["avg_solver_ms_per_batch"].as_f64().unwrap() > 0.0);
+    assert!(
+        timing["avg_solver_ms_per_solver_input_request"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+    assert_eq!(timing["average_batch_size"], 1.0);
+    assert_eq!(timing["min_batch_size"], 1);
+    assert_eq!(timing["max_batch_size"], 1);
+}
+
+#[tokio::test]
 async fn request_list_reports_scheduler_status_and_executor_completion() {
     let app = build_router(test_state(test_service_cfg()));
     let submit = app

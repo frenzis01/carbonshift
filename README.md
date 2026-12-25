@@ -115,6 +115,7 @@ The service reads its settings from environment variables. The ones that matter 
 Outbound calls (executor dispatch and caller callbacks) use a 5 s connect and 30 s total timeout and never follow redirects.
 The service defaults to the scheduler settings in `rust/src/engine/config.rs` (solver `dp`). Set `CARBONSHIFT_SOLVER_STRATEGY` to any strategy registered by the backend; the service validates it against that registry at startup and reports the available names on error. `2f_replan` is a service-facing alias that enables future-assignment replanning on the `2f` solver and forces the required single worker.
 The one-command emulation launcher sets `HF_HUB_OFFLINE=1` to avoid repeated Hub requests when cycling the executor model cache; first download all models with `HF_HUB_OFFLINE=0` if they are not cached yet. Compose defaults the executor cache to nine loaded models for multi-task comparisons.
+`GET /v1/stats` also reports `solver_timing` for the running service: cumulative successful solver time, average time per batch and solver input request, and mean/minimum/maximum solver batch sizes. The mean/min/max sizes include replanned requests each time they are included in a solve. Cumulative solver time sums invocation durations (so parallel solver runs can make it greater than elapsed wall time).
 Code navigation: [codebase guide](rust/CODEBASE_GUIDE.md).
 Solver-specific documentation: [2F algorithm](rust/TWO_F_ALGORITHM.md) and [2F mix search](rust/TWO_F_FLAVOUR_MIX_SEARCH.md).
 

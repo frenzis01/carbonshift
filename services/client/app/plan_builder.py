@@ -1,5 +1,5 @@
 """Shared helper for building timeslot-aware request plans, used by both
-`scripts/run_emulation.py` and `tests/battery/run_battery.py` (kept here,
+`tests/emulation/runners/run_emulation.py` and `tests/battery/run_battery.py` (kept here,
 alongside datasets.py, so both callers build plans the exact same way).
 """
 from __future__ import annotations

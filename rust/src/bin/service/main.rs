@@ -282,7 +282,7 @@ async fn main() {
         archive_run_id = %request_archive.run_id(),
         "opened per-run request archive"
     );
-    let state = AppState::new_with_metrics_logger_and_archive(
+    let mut state = AppState::new_with_metrics_logger_and_archive(
         shared_state,
         cfg,
         service_cfg,
@@ -290,6 +290,7 @@ async fn main() {
         metrics_logger,
         request_archive,
     );
+    state.set_scheduler_statistics(scheduler.statistics_reader());
     if let Some(alignment) = realtime_alignment {
         state.set_wall_clock_alignment(alignment);
     }

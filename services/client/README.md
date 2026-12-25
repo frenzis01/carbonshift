@@ -108,7 +108,7 @@ To test a plan that spans hours or days of traffic without waiting for real time
 The provider starts its virtual clock at **local midnight on the current day**. The first simulated time slot is therefore 00:00–01:00 (or the configured slot interval), even if the simulation starts later. The configured global epoch does not change: the provider preserves global slot IDs and sends all peers the same UTC timestamp for virtual midnight. Compose defaults to `TZ=UTC`; to use local midnight, set the same `TZ` (for example, `Europe/Rome`) for every service. The timezone and slot duration must align local midnight to a slot boundary. Run CarbonShift with `MANUAL_CLOCK=1` and the executor with `EXECUTOR_MANUAL_CLOCK=1`; it is also useful to lower `SUBMIT_WAIT_TIMEOUT_SECS` (for example, to `0.3`) because otherwise each request may wait for the default five-second submission timeout. See the provider [interface contract](../provider/INTERFACE.md) for the full protocol rationale.
 
 ```sh
-python scripts/run_emulation.py --slots 4 --per-slot 3 \
+python ../../tests/emulation/runners/run_emulation.py --slots 4 --per-slot 3 \
   --task text_generation --executor-url http://localhost:9000
 ```
 
@@ -121,7 +121,7 @@ The visualizer's live mode reads request status and callback data from CarbonShi
 The capacity-tier ladder is global and does not belong to a profile. To set it explicitly for an emulation, add:
 
 ```sh
-python scripts/run_emulation.py --slots 4 --per-slot 3 \
+python ../../tests/emulation/runners/run_emulation.py --slots 4 --per-slot 3 \
   --set-global-capacity-tiers
 ```
 
@@ -190,7 +190,7 @@ Metrics are stored per request in `data/metrics.jsonl` as soon as the result or 
 - `confidence` and `quality_score`: values from the executor result. `confidence` is populated whenever the model can produce it (the pipeline's native score for QA/NER, or an executor-calculated `exp(mean log-prob)` self-score over generated tokens for `text_generation`). `quality_score` uses, in order of priority: (1) a caller-provided `reference*` field, when present (ground truth); otherwise, (2) a comparison between the assigned flavour's output and the output of the `Accurate` shadow run (a ground-truth proxy, available unless `EXECUTOR_COMPUTE_QUALITY_BASELINE=0`). It remains `null` only when neither value is available.
 - Status: `submitted` → `completed` | `failed` | `timed_out` (no callback received within `CLIENT_CALLBACK_TIMEOUT_SECONDS`, default 120 seconds).
 
-`GET /metrics/summary` aggregates these values by `task/flavour`: counts, late-request rate (`late_rate`), minimum/average/maximum latency, measured and baseline execution time, carbon cost/baseline/savings (analytical), energy savings (empirical), confidence, and quality score. The same aggregation across **all** requests, regardless of task or flavour, is available in `overall`. The `scheduler` section is read **live from CarbonShift**, not derived from client-tracked requests, so it is `null` if CarbonShift is unreachable. `global_error_avg` and `global_error_count` are descriptive fleet-wide telemetry, not QoS guarantees across different error semantics. `profiles.<qos_profile_id>` exposes the task kind, error semantics, threshold, window, and cumulative constraint for profiles in use.
+`GET /metrics/summary` aggregates these values by `task/flavour`: counts, late-request rate (`late_rate`), minimum/average/maximum latency, measured and baseline execution time, carbon cost/baseline/savings (analytical), energy savings (empirical), confidence, and quality score. The same aggregation across **all** requests, regardless of task or flavour, is available in `overall`. The `scheduler` section is read **live from CarbonShift**, not derived from client-tracked requests, so it is `null` if CarbonShift is unreachable. Its `solver_timing` subsection reports cumulative successful solver time, average solver time per batch and solver input request, and average/minimum/maximum solver batch size. Replanned requests are counted each time they are included in a solve; cumulative time sums solver invocations and can exceed elapsed wall time when workers run concurrently. In multi-client runs this is a fleet-wide scheduler metric repeated in every client summary, not a per-client value. `global_error_avg` and `global_error_count` are descriptive fleet-wide telemetry, not QoS guarantees across different error semantics. `profiles.<qos_profile_id>` exposes the task kind, error semantics, threshold, window, and cumulative constraint for profiles in use.
 
 `GET /metrics/progress` provides a lightweight snapshot of the entire test, rather than a breakdown by task and flavour. It reports submitted, scheduled, completed, failed, and timed-out requests, along with average `quality_score`, `confidence`, `execution_time_sec`, `ack_latency_seconds`, `carbon_saving_pct`, and `energy_saving_pct`.
 
@@ -282,7 +282,7 @@ The default threshold is 75% of the range between the minimum and maximum errors
 
 ## Restart and restore QoS profiles
 
-CarbonShift stores custom QoS profiles in memory. At startup, the client rebuilds calibrated profiles from its `model_stats.json` and registers any complete profiles configured through `CLIENT_QOS_PROFILE_DEFINITIONS_PATH`. Identical registrations are idempotent; reusing an ID with a different definition is an error and does not overwrite the existing profile. The client retries connection and server errors up to configured limits; permanent definition errors prevent startup. When calibration changes, increment the version and keep `CLIENT_QOS_PROFILE_VERSION`, `push_flavours.py --profile-version`, and `run_emulation.py --profile-version` aligned. The new profiles receive distinct IDs and can be restored from the same configuration on each client.
+CarbonShift stores custom QoS profiles in memory. At startup, the client rebuilds calibrated profiles from its `model_stats.json` and registers any complete profiles configured through `CLIENT_QOS_PROFILE_DEFINITIONS_PATH`. Identical registrations are idempotent; reusing an ID with a different definition is an error and does not overwrite the existing profile. The client retries connection and server errors up to configured limits; permanent definition errors prevent startup. When calibration changes, increment the version and keep `CLIENT_QOS_PROFILE_VERSION`, `push_flavours.py --profile-version`, and `tests/emulation/runners/run_emulation.py --profile-version` aligned. The new profiles receive distinct IDs and can be restored from the same configuration on each client.
 
 If CarbonShift restarts while the client remains active, a request using a profile known to the local catalog triggers one idempotent registration attempt and is submitted once more. If the profile is not in the local catalog, submission fails explicitly; it is not silently replaced with a default profile.
 

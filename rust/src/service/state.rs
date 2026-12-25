@@ -12,6 +12,7 @@ use crate::engine::qos::{
     CumulativeErrorPolicy, DEFAULT_TASK_ERROR_SEMANTICS, ErrorWindowPolicy, QosProfile,
     QosProfileId, TaskKindId,
 };
+use crate::engine::scheduler::SchedulerStatisticsReader;
 use crate::engine::shared_state::SharedState;
 use crate::engine::types::Flavour;
 use crate::metrics_logger::MetricsLogger;
@@ -362,6 +363,9 @@ impl ServiceSchedulerConfig {
 pub struct AppState {
     pub shared_state: SharedState,
     pub scheduler: ServiceSchedulerConfig,
+    /// Live engine statistics for service responses; absent only in embedded
+    /// or test states that were constructed without a running scheduler.
+    pub scheduler_statistics: Option<SchedulerStatisticsReader>,
     pub qos_profiles: QosProfileRegistry,
     /// Optional sink for immutable profile definitions received by the service.
     pub profile_metrics_logger: Option<Arc<MetricsLogger>>,
@@ -509,6 +513,7 @@ impl AppState {
             slot_epoch_start_utc: Arc::new(Mutex::new(slot_epoch_start_utc)),
             shared_state,
             scheduler: ServiceSchedulerConfig::from_config(&cfg),
+            scheduler_statistics: None,
             qos_profiles,
             profile_metrics_logger,
             request_archive,
@@ -522,6 +527,12 @@ impl AppState {
             closed_through_slot: Arc::new(Mutex::new(-1)),
             next_id: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    /// Attach the running scheduler's read-only metrics handle to this service
+    /// state so `/v1/stats` can report solve timings without owning its thread.
+    pub fn set_scheduler_statistics(&mut self, statistics: SchedulerStatisticsReader) {
+        self.scheduler_statistics = Some(statistics);
     }
 
     pub(crate) fn notify_archive_sweep(&self) {

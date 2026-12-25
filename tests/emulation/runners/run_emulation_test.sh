@@ -6,7 +6,7 @@ usage() {
 Run a complete Docker Compose emulation with the selected CarbonShift solver.
 
 Usage:
-  bash services/client/scripts/run_emulation_test.sh --solver-strategy NAME [runner options]
+  bash tests/emulation/runners/run_emulation_test.sh --solver-strategy NAME [runner options]
 
 Runner options such as --task, --slots, --per-slot, --seed, and --source are
 passed through to run_emulation_multi.py. NAME must be registered by the

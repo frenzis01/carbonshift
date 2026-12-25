@@ -5,7 +5,7 @@ client server. Requires carbonshift (`MANUAL_CLOCK=1`) and the executor
 README.md "Emulazione a tempo fittizio".
 
 Usage:
-    python scripts/run_emulation.py --slots 4 --per-slot 3
+    python tests/emulation/runners/run_emulation.py --slots 4 --per-slot 3
 """
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import json
 import logging
 import os
 import random
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -22,14 +21,16 @@ from typing import Any
 
 import requests
 
+from client_paths import add_client_import_paths
+
 # Use the root logger for simplicity
 logger = logging.getLogger()
 
-service_root = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(service_root))
-shared_root = service_root.parent
-if (shared_root / "common").is_dir():
-    sys.path.insert(0, str(shared_root))
+# The runners live with the emulation experiment code, but reuse the client's
+# plan builder, profile catalog, and HTTP helpers. In Compose the emulation
+# image already contains those modules at /app; on the host locate them from
+# the repository root unless an explicit service root was provided.
+service_root = add_client_import_paths(__file__, os.environ.get("CLIENT_SERVICE_ROOT"))
 
 from common.snapshots import (  # noqa: E402
     SnapshotError,

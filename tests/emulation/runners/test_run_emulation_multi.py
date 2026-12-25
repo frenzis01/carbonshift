@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
-from scripts import run_emulation_multi
-from scripts.run_emulation_multi import (
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import run_emulation_multi
+from run_emulation_multi import (
     DEFAULT_CLIENT_URLS,
     DEFAULT_TASKS,
     _resolve_targets,

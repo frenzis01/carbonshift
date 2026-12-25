@@ -53,8 +53,8 @@ use crate::service::models::{
     AssignmentItem, AssignmentsQuery, CallerCallbackPayload, CostMetricsQuery, CostMetricsResponse,
     ErrorHistoryResponse, ExecutorCallbackPayload, HorizonResponse, QosProfileResponse,
     QosProfilesQuery, RegisterQosProfilePayload, RequestStatus, RequestStatusResponse,
-    SetCapacityTiersPayload, SlotDetailResponse, SlotErrorItem, StatsResponse,
-    SubmitRequestPayload, TrackedRequestResponse,
+    SetCapacityTiersPayload, SlotDetailResponse, SlotErrorItem, SolverTimingResponse,
+    StatsResponse, SubmitRequestPayload, TrackedRequestResponse,
 };
 use crate::service::state::{AppState, ProfileRegistration, ProfileRegistryError, TrackedRequest};
 
@@ -1143,6 +1143,18 @@ pub async fn stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
     let g = state.shared_state.get_global_error_stats();
     stats.global_error_count = g.count;
     stats.global_error_avg = if g.count > 0 { Some(g.avg) } else { None };
+    stats.solver_timing = state.scheduler_statistics.as_ref().map(|reader| {
+        let timing = reader.snapshot();
+        SolverTimingResponse {
+            solver_runs: timing.solver_runs,
+            cumulative_solver_time_ms: timing.total_solver_time_ms,
+            avg_solver_ms_per_batch: timing.avg_solver_ms_per_batch,
+            avg_solver_ms_per_solver_input_request: timing.avg_solver_ms_per_solver_input_request,
+            average_batch_size: timing.avg_solver_batch_size,
+            min_batch_size: timing.min_solver_batch_size,
+            max_batch_size: timing.max_solver_batch_size,
+        }
+    });
     Ok(Json(stats))
 }
 

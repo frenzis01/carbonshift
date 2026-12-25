@@ -211,6 +211,30 @@ pub struct StatsResponse {
     /// `null` if nothing has been scheduled yet.
     pub global_error_avg: Option<f64>,
     pub global_error_count: u64,
+    /// Cumulative scheduler solver timings for this service process. `null`
+    /// for embedded/test states without an attached live scheduler.
+    pub solver_timing: Option<SolverTimingResponse>,
+}
+
+/// Solver-specific timing and batch-size metrics exposed in `/v1/stats`.
+#[derive(Debug, Serialize)]
+pub struct SolverTimingResponse {
+    /// Successfully committed solver invocations.
+    pub solver_runs: u64,
+    /// Sum of all successful solver invocation durations in milliseconds.
+    /// With parallel workers this can exceed wall-clock run duration.
+    pub cumulative_solver_time_ms: f64,
+    /// Arithmetic mean of solver invocation durations in milliseconds.
+    pub avg_solver_ms_per_batch: f64,
+    /// Cumulative solver time divided by the number of input requests across
+    /// all solves; requests that are replanned count again each time.
+    pub avg_solver_ms_per_solver_input_request: f64,
+    /// Arithmetic mean number of request inputs per successful solver run.
+    pub average_batch_size: f64,
+    /// Smallest successful solver input size; zero means there were no runs.
+    pub min_batch_size: usize,
+    /// Largest successful solver input size.
+    pub max_batch_size: usize,
 }
 
 /// Response of `GET /v1/horizon` and (in abbreviated form) `GET /ready`.
