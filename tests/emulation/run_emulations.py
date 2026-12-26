@@ -30,27 +30,6 @@ COMMON_PARAMETERS: dict[str, Any] = {
 }
 
 EXPERIMENTS: dict[str, dict[str, Any]] = {
-    "30": {
-        "name": "TEXT, QA, NER / three clients / 2F with replanning",
-        "tasks": ("text_generation", "question_answering", "ner"),
-        "solver_strategy": "2f_replan",
-    },
-    "31": {
-        "name": "TEXT, QA, NER / three clients / 2F",
-        "tasks": ("text_generation", "question_answering", "ner"),
-        "solver_strategy": "2f",
-    },
-    "32": {
-        "name": "TEXT, QA, NER / three clients / CarbonShift-DP",
-        "tasks": ("text_generation", "question_answering", "ner"),
-        "solver_strategy": "dp",
-        "batch_size": 4
-    },
-    "33": {
-        "name": "TEXT, QA, NER / three clients / Bandit",
-        "tasks": ("text_generation", "question_answering", "ner"),
-        "solver_strategy": "bandit",
-    },
     "00": {
         "name": "TEXT / single client / 2F",
         "tasks": ("text_generation",),
@@ -62,17 +41,28 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "solver_strategy": "2f_replan",
     },
     "02": {
-            "name": "TEXT / single client / 2F",
-            "tasks": ("text_generation",),
-            "solver_strategy": "2f",
-            "learn_estimates": False
-        },
+        "name": "TEXT / single client / CarbonShift-DP",
+        "tasks": ("text_generation",),
+        "solver_strategy": "dp",
+        "batch_size": 4,
+    },
     "03": {
-            "name": "TEXT / single client / 2F with replanning",
-            "tasks": ("text_generation",),
-            "solver_strategy": "2f_replan",
-            "learn_estimates": False
-        },
+        "name": "TEXT / single client / Bandit",
+        "tasks": ("text_generation",),
+        "solver_strategy": "bandit",
+    },
+    "04": {
+        "name": "TEXT / single client / 2F with replanning / learning disabled",
+        "tasks": ("text_generation",),
+        "solver_strategy": "2f_replan",
+        "learn_estimates": False,
+    },
+    "05": {
+        "name": "TEXT / single client / 2F with replanning and threshold position 0.75",
+        "tasks": ("text_generation",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+    },
     "10": {
         "name": "NER / single client / 2F",
         "tasks": ("ner",),
@@ -84,35 +74,28 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "solver_strategy": "2f_replan",
     },
     "12": {
-        "name": "NER / single client / 2F with replanning",
+        "name": "NER / single client / CarbonShift-DP",
         "tasks": ("ner",),
         "solver_strategy": "dp",
-        "batch_size": 4
+        "batch_size": 4,
     },
-    "13": { 
-            "name": "NER / single client / 2F with replanning",
-            "tasks": ("ner",),
-            "solver_strategy": "2f",
-            "learn_estimates": False,
-            },
+    "13": {
+        "name": "NER / single client / Bandit",
+        "tasks": ("ner",),
+        "solver_strategy": "bandit",
+    },
     "14": {
-        "name": "NER / single client / 2F with replanning",
+        "name": "NER / single client / 2F with replanning / learning disabled",
         "tasks": ("ner",),
         "solver_strategy": "2f_replan",
         "learn_estimates": False,
-        },
-    "15": {
-        "name": "NER / single client / 2F with replanning",
-        "tasks": ("ner",),
-        "solver_strategy": "2f",
-        "threshold_position": 0.75
     },
-    "16": {
-        "name": "NER / single client / 2F with replanning",
+    "15": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.75",
         "tasks": ("ner",),
         "solver_strategy": "2f_replan",
         "threshold_position": 0.75
-        },
+    },
     "20": {
         "name": "QA / single client / 2F",
         "tasks": ("question_answering",),
@@ -122,6 +105,68 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "name": "QA / single client / 2F with replanning",
         "tasks": ("question_answering",),
         "solver_strategy": "2f_replan",
+    },
+    "22": {
+        "name": "QA / single client / CarbonShift-DP",
+        "tasks": ("question_answering",),
+        "solver_strategy": "dp",
+        "batch_size": 4
+    },
+    "23": {
+        "name": "QA / single client / Bandit",
+        "tasks": ("question_answering",),
+        "solver_strategy": "bandit",
+    },
+    "24": {
+        "name": "QA / single client / 2F with replanning / learning disabled",
+        "tasks": ("question_answering",),
+        "solver_strategy": "2f_replan",
+        "learn_estimates": False,
+    },
+    "25": {
+        "name": "QA / single client / 2F with replanning and threshold position 0.75",
+        "tasks": ("question_answering",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+    },
+    "30": {
+        "name": "TEXT, QA, NER / three clients / 2F with replanning",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "2f_replan",
+        "seed": 42,
+    },
+    "31": {
+        "name": "TEXT, QA, NER / three clients / 2F",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "2f",
+        "seed": 42,
+    },
+    "32": {
+        "name": "TEXT, QA, NER / three clients / CarbonShift-DP",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "dp",
+        "batch_size": 4,
+        "seed": 42,
+    },
+    "33": {
+        "name": "TEXT, QA, NER / three clients / Bandit",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "bandit",
+        "seed": 42,
+    },
+    "34": {
+        "name": "TEXT, QA, NER / three clients / 2F with replanning / learning disabled",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "2f_replan",
+        "learn_estimates": False,
+        "seed": 42,
+    },
+    "35": {
+        "name": "TEXT, QA, NER / three clients / 2F with replanning and threshold position 0.75",
+        "tasks": ("text_generation", "question_answering", "ner"),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+        "seed": 42,
     },
 }
 
@@ -165,6 +210,20 @@ def _batch_size_for(
         )
     return batch_size
 
+def _seed_for(
+    experiment_id: str,
+) -> int:
+    experiment = EXPERIMENTS[experiment_id]
+    seed = experiment.get(
+        "seed",
+        COMMON_PARAMETERS["seed"],
+    )
+    if not isinstance(seed, int) or seed < 0:
+        raise ValueError(
+            f"experiment {experiment_id} seed must be a positive integer"
+        )
+    return seed
+
 def _command_for(
     experiment_id: str,
     threshold_position_override: float | None = None,
@@ -181,7 +240,7 @@ def _command_for(
     for task in experiment["tasks"]:
         command.extend(("--task", task))
     for option, value in COMMON_PARAMETERS.items():
-        if option == "threshold_position" or option == "batch_size":
+        if option == "threshold_position" or option == "batch_size" or option == "seed":
             continue
         command.extend((f"--{option.replace('_', '-')}", str(value)))
     command.extend((
@@ -191,6 +250,10 @@ def _command_for(
     command.extend((
         "--batch-size",
         str(_batch_size_for(experiment_id)),
+    ))
+    command.extend((
+        "--seed",
+        str(_seed_for(experiment_id)),
     ))
     command.extend(("--run-id", f"E{experiment_id}"))
     command.extend(("--snapshot-label", f"E{experiment_id}"))
@@ -264,7 +327,10 @@ def main(argv: list[str] | None = None) -> int:
         "--no-learn-estimates",
         action="store_false",
         dest="learn_estimates",
-        help="Disable estimate learning for experiments except test 14.",
+        help=(
+            "Disable estimate learning for selected experiments; experiments "
+            "04, 14, 24, and 34 are already disabled."
+        ),
     )
     args = parser.parse_args(argv)
 

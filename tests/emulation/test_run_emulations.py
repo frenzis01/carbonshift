@@ -13,21 +13,32 @@ def test_catalogue_encodes_the_emulation_matrix():
     assert tuple(run_emulations.EXPERIMENTS) == (
         "00",
         "01",
+        "02",
+        "03",
+        "04",
+        "05",
         "10",
         "11",
         "12",
         "13",
         "14",
+        "15",
         "20",
         "21",
+        "22",
+        "23",
+        "24",
+        "25",
         "30",
         "31",
         "32",
         "33",
+        "34",
+        "35",
     )
     assert run_emulations.COMMON_PARAMETERS == {
-        "slots": 24,
-        "per_slot": 15,
+        "slots": 72,
+        "per_slot": 20,
         "batch_size": 8,
         "threshold_position": 0.4,
         "seed": 27,
@@ -59,9 +70,12 @@ def test_command_uses_each_task_and_unique_snapshot_label():
     assert command[command.index("--task") + 1] == "text_generation"
 
 
-def test_estimate_learning_is_default_except_for_test_14():
+def test_estimate_learning_is_disabled_for_learning_disabled_variants():
     assert "--learn-estimates" in run_emulations._command_for("00")
     assert "--learn-estimates" not in run_emulations._command_for("14")
+    assert "--learn-estimates" not in run_emulations._command_for("04")
+    assert "--learn-estimates" not in run_emulations._command_for("24")
+    assert "--learn-estimates" not in run_emulations._command_for("34")
     assert "--learn-estimates" not in run_emulations._command_for(
         "00", learn_estimates=False
     )
@@ -115,8 +129,8 @@ def test_no_ids_dry_runs_the_entire_catalogue(capsys):
     assert run_emulations.main(["--dry-run"]) == 0
 
     output = capsys.readouterr().out
-    assert "[1/13] 00:" in output
-    assert "[13/13] 33:" in output
+    assert "[1/24] 00:" in output
+    assert "[24/24] 35:" in output
 
 
 def test_selected_experiments_run_in_order_and_failures_do_not_skip_later_rows(
