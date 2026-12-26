@@ -73,6 +73,25 @@ def test_single_client_can_be_selected_without_explicit_task_url_pairing():
     ]
 
 
+def test_capacity_tiers_default_to_one_and_one_point_seven_five_times_load():
+    assert build_capacity_tiers(60) == [
+        {"max_requests": 60, "multiplier": 1.0},
+        {"max_requests": 105, "multiplier": 1.5},
+        {"max_requests": None, "multiplier": 5.0},
+    ]
+
+
+def test_capacity_tiers_accept_custom_load_factors():
+    assert build_capacity_tiers(20, (1.0, 2.0))[1]["max_requests"] == 40
+
+
+def test_capacity_tiers_round_caps_up_to_preserve_requested_load_fraction():
+    tiers = build_capacity_tiers(3)
+
+    assert tiers[0]["max_requests"] == 3
+    assert tiers[1]["max_requests"] == 6
+
+
 @pytest.mark.parametrize(
     ("client_urls", "tasks", "profile_ids", "message"),
     [
@@ -186,6 +205,7 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
         "question_answering",
     ]
     assert exported_snapshots[0]["run_id"] == "E10"
+    assert exported_snapshots[0]["seed"] == 10
     assert exported_snapshots[0]["total_elapsed_seconds"] == 45.0
     assert exported_snapshots[0]["total_run_elapsed_seconds"] == 45.0
     assert exported_snapshots[0]["threshold_position"] == 0.4

@@ -26,6 +26,7 @@ def build_requests(
     cycle_slots: Optional[int] = None,
     reference: Optional[datetime] = None,
     qos_profile_id: Optional[str] = None,
+    request_pattern_start: str = "low",
 ) -> list[dict[str, Any]]:
     """Build timeslot requests with reproducible, per-request deadlines.
     
@@ -47,8 +48,14 @@ def build_requests(
         case "flat":
             count_per_slot = _flat_count(total_slots, requests_per_slot=per_slot_avg)
         case "sinusoidal":
+            if request_pattern_start not in {"low", "high"}:
+                raise ValueError("request_pattern_start must be 'low' or 'high'")
             count_per_slot = _sinusoidal_count(
-                total_slots, cycle_slots=cycle_slots, requests_per_slot=per_slot_avg, rng=rng
+                total_slots,
+                cycle_slots=cycle_slots,
+                requests_per_slot=per_slot_avg,
+                rng=rng,
+                inverted=request_pattern_start == "high",
             )
         case "random":
             count_per_slot = _random_count(total_slots, requests_per_slot=per_slot_avg, rng=rng)
@@ -97,6 +104,7 @@ def _sinusoidal_count(
     requests_per_slot: int,
     requests_rate_std_factor: float = 0.25,
     rng: Optional[random.Random] = None,
+    inverted: bool = False,
 ) -> List[int]:
     """
     Given the mean request rate per slot (computed internally as a sinusoidal function) and the number of requests per slot (`requests_per_slot`),
@@ -106,7 +114,12 @@ def _sinusoidal_count(
     """
     if rng is None:
         rng = random.Random()
-    rate_per_slot = _request_rate_per_slot(total_slots, cycle_slots, requests_per_slot)
+    rate_per_slot = _request_rate_per_slot(
+        total_slots,
+        cycle_slots,
+        requests_per_slot,
+        inverted=inverted,
+    )
     out: List[int] = []
     for slot in range(total_slots):
         mean_rate = rate_per_slot[slot]
@@ -150,6 +163,7 @@ def _request_rate_per_slot(
     sunset_fraction: float = 0.78,
     transition_slope: float = 20.0,
     night_floor_ratio: float = 0.40,
+    inverted: bool = False,
 ) -> List[float]:
     """
     Compute the mean request rate for each slot following the same daylight cycle
@@ -169,6 +183,8 @@ def _request_rate_per_slot(
         rise = 1.0 / (1.0 + math.exp(-transition_slope * (x - sunrise_fraction)))
         fall = 1.0 / (1.0 + math.exp(-transition_slope * (x - sunset_fraction)))
         df = max(0.0, rise - fall)
+        if inverted:
+            df = 1.0 - df
         cycle_shape.append(df)
 
     max_df = max(cycle_shape) if any(v > 0 for v in cycle_shape) else 1.0

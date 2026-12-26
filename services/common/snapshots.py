@@ -103,6 +103,7 @@ def export_emulation_snapshot(
     clients: list[dict[str, Any]],
     label: str | None = None,
     run_id: str | None = None,
+    seed: int | None = None,
     total_elapsed_seconds: float | None = None,
     total_run_elapsed_seconds: float | None = None,
     threshold_position: float | None = None,
@@ -125,6 +126,7 @@ def export_emulation_snapshot(
         label=label,
         source="emulation",
         run_id=run_id,
+        seed=seed,
         solver_strategy=solver_strategy,
         configured_batch_size=configured_batch_size,
         total_elapsed_seconds=total_elapsed_seconds,
@@ -276,6 +278,7 @@ def write_snapshot(
     source: str = "visualizer",
     source_snapshot_id: str | None = None,
     run_id: str | None = None,
+    seed: int | None = None,
     solver_strategy: str | None = None,
     configured_batch_size: int | None = None,
     total_elapsed_seconds: float | None = None,
@@ -302,6 +305,10 @@ def write_snapshot(
         raise SnapshotError("source_snapshot_id must be a 6- or 32-character lowercase hexadecimal ID")
     if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
         raise SnapshotError("run_id must be a non-empty string when provided")
+    if seed is not None and (
+        not isinstance(seed, int) or isinstance(seed, bool) or seed < 0
+    ):
+        raise SnapshotError("seed must be a non-negative integer when provided")
     if solver_strategy is not None and (
         not isinstance(solver_strategy, str) or not solver_strategy.strip()
     ):
@@ -374,7 +381,8 @@ def write_snapshot(
     snapshot_id = uuid.uuid4().hex[:6]
     date_directory = snapshots_dir / local_captured_at.strftime("%Y%m%d")
     safe_label = _filename_label(label)
-    stem = f"{safe_label}_{local_captured_at.strftime('%H%M_%S')}_{snapshot_id}"
+    seed_tag = f"_seed{seed}" if seed is not None else ""
+    stem = f"{safe_label}{seed_tag}_{local_captured_at.strftime('%H%M_%S')}_{snapshot_id}"
     snapshot_path = date_directory / f"{stem}_snapshot.json"
     summary_path = date_directory / f"{stem}_summary.json"
     output_owner = _snapshot_output_owner()
@@ -402,6 +410,9 @@ def write_snapshot(
     }
     if run_id is not None:
         summary_document["run_id"] = run_id.strip()
+    if seed is not None:
+        snapshot_document["seed"] = seed
+        summary_document["seed"] = seed
     if solver_strategy is not None:
         summary_document["solver_strategy"] = solver_strategy.strip()
     if configured_batch_size is not None:

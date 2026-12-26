@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import re
 import shlex
 import subprocess
 import sys
@@ -14,6 +16,29 @@ from typing import Any
 CARBONSHIFT_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = Path("tests/emulation/runners/run_emulation_test.sh")
 SNAPSHOTS_DIR = CARBONSHIFT_ROOT / "tests" / "emulation" / "snapshots"
+_EXPERIMENT_FILENAME_PATTERN = re.compile(r"^(E\d{2})(?:[_-]|$)")
+_SEED_FILENAME_PATTERN = re.compile(r"(?:^|_)seed(\d+)(?:_|$)")
+DEFAULT_RUNNER_OPTIONS: dict[str, Any] = {
+    "pattern": "sinusoidal",
+    "carbon_pattern": "sinusoidal",
+    "carbon_request_alignment": "in-phase",
+    "carbon_phase_shift_fraction": 0.25,
+    "request_pattern_start": "low",
+    "capacity_tier_factors": (1.0, 1.75),
+}
+PHASE_OPPOSITION_NER_OPTIONS = {
+    "carbon_request_alignment": "phase-opposition",
+    "seed": 73
+}
+IN_PHASE_NER_OPTIONS = {
+    "carbon_request_alignment": "in-phase",
+    "seed": 73
+}
+FLAT_CARBON_NER_OPTIONS = {
+    "pattern": "sinusoidal",
+    "carbon_pattern": "flat",
+    "seed": 73
+}
 
 # Keep the matrix here as the single source of truth for experiment IDs,
 # workload tasks, and the common run geometry. A tuple of tasks means one plan
@@ -168,6 +193,116 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "threshold_position": 0.75,
         "seed": 42,
     },
+    # 5* tests measure the saving with different threshold positions for NER tasks 
+    # with in-phase alignment
+    "50": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.0,
+        **IN_PHASE_NER_OPTIONS,
+    },
+    "51": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.25",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.25,
+        **IN_PHASE_NER_OPTIONS,
+    },
+    "52": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.5",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.5,
+        **IN_PHASE_NER_OPTIONS,
+    },
+    "53": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.75",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+        **IN_PHASE_NER_OPTIONS,
+    },
+    "54": {
+        "name": "NER / single client / 2F with replanning and threshold position 1.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 1.0,
+        **IN_PHASE_NER_OPTIONS,
+    },
+    # 6* tests measure the saving with different threshold positions for NER tasks
+    # with phase opposition
+    "60": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.0,
+        **PHASE_OPPOSITION_NER_OPTIONS,
+    },
+    "61": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.25",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.25,
+        **PHASE_OPPOSITION_NER_OPTIONS,
+    },
+    "62": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.5",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.5,
+        **PHASE_OPPOSITION_NER_OPTIONS,
+    },
+    "63": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.75",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+        **PHASE_OPPOSITION_NER_OPTIONS,
+    },
+    "64": {
+        "name": "NER / single client / 2F with replanning and threshold position 1.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 1.0,
+        **PHASE_OPPOSITION_NER_OPTIONS,
+    },
+    # 7* sweeps error thresholds with sinusoidal demand and flat carbon.
+    "70": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.0,
+        **FLAT_CARBON_NER_OPTIONS,
+    },
+    "71": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.25",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.25,
+        **FLAT_CARBON_NER_OPTIONS,
+    },
+    "72": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.5",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.5,
+        **FLAT_CARBON_NER_OPTIONS,
+    },
+    "73": {
+        "name": "NER / single client / 2F with replanning and threshold position 0.75",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 0.75,
+        **FLAT_CARBON_NER_OPTIONS,
+    },
+    "74": {
+        "name": "NER / single client / 2F with replanning and threshold position 1.0",
+        "tasks": ("ner",),
+        "solver_strategy": "2f_replan",
+        "threshold_position": 1.0,
+        **FLAT_CARBON_NER_OPTIONS,
+    },
 }
 
 
@@ -212,6 +347,7 @@ def _batch_size_for(
 
 def _seed_for(
     experiment_id: str,
+    rep: int = 0,
 ) -> int:
     experiment = EXPERIMENTS[experiment_id]
     seed = experiment.get(
@@ -222,12 +358,83 @@ def _seed_for(
         raise ValueError(
             f"experiment {experiment_id} seed must be a positive integer"
         )
-    return seed
+    if rep < 0:
+        raise ValueError("--rep must be a non-negative integer")
+    return seed + rep
+
+
+def _existing_seed_runs(
+    snapshots_dir: Path,
+    planned_seeds: dict[str, int],
+) -> dict[str, list[Path]]:
+    """Find prior summaries for the same experiment ID and effective seed."""
+    matches: dict[str, list[Path]] = {experiment_id: [] for experiment_id in planned_seeds}
+    if not snapshots_dir.is_dir():
+        return {}
+
+    for path in sorted(snapshots_dir.rglob("*_summary.json")):
+        try:
+            summary = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"cannot inspect existing summary {path}: {exc}") from exc
+        if not isinstance(summary, dict):
+            raise ValueError(f"existing summary must contain a JSON object: {path}")
+
+        run_id = summary.get("run_id")
+        if not isinstance(run_id, str):
+            filename_match = _EXPERIMENT_FILENAME_PATTERN.match(path.name)
+            run_id = filename_match.group(1) if filename_match else None
+        experiment_id = (
+            run_id[1:]
+            if isinstance(run_id, str)
+            and run_id.startswith("E")
+            and run_id[1:] in planned_seeds
+            else run_id
+        )
+        if experiment_id not in planned_seeds:
+            continue
+
+        seed = summary.get("seed")
+        if seed is None:
+            filename_seed = _SEED_FILENAME_PATTERN.search(path.name)
+            seed = (
+                int(filename_seed.group(1))
+                if filename_seed
+                else _seed_for(experiment_id)
+            )
+        if (
+            isinstance(seed, int)
+            and not isinstance(seed, bool)
+            and seed == planned_seeds[experiment_id]
+        ):
+            matches[experiment_id].append(path)
+    return {experiment_id: paths for experiment_id, paths in matches.items() if paths}
+
+
+def _runner_options_for(
+    experiment_id: str,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve catalogue wave settings, then apply explicit CLI overrides."""
+    options = {
+        **DEFAULT_RUNNER_OPTIONS,
+        **{
+            key: value
+            for key, value in EXPERIMENTS[experiment_id].items()
+            if key in DEFAULT_RUNNER_OPTIONS
+        },
+    }
+    if overrides:
+        options.update(overrides)
+    return options
+
 
 def _command_for(
     experiment_id: str,
     threshold_position_override: float | None = None,
     learn_estimates: bool = True,
+    runner_options: dict[str, Any] | None = None,
+    rep: int = 0,
 ) -> list[str]:
     """Build one argument-safe command for the existing Compose/client runner."""
     experiment = EXPERIMENTS[experiment_id]
@@ -253,8 +460,14 @@ def _command_for(
     ))
     command.extend((
         "--seed",
-        str(_seed_for(experiment_id)),
+        str(_seed_for(experiment_id, rep)),
     ))
+    options = _runner_options_for(experiment_id, runner_options)
+    for option, value in options.items():
+        if option == "capacity_tier_factors":
+            command.extend(("--capacity-tier-factors", *(str(item) for item in value)))
+        else:
+            command.extend((f"--{option.replace('_', '-')}", str(value)))
     command.extend(("--run-id", f"E{experiment_id}"))
     command.extend(("--snapshot-label", f"E{experiment_id}"))
     if experiment.get("learn_estimates", learn_estimates):
@@ -266,14 +479,22 @@ def _describe(
     experiment_id: str,
     threshold_position_override: float | None = None,
     learn_estimates: bool = True,
+    runner_options: dict[str, Any] | None = None,
+    rep: int = 0,
 ) -> str:
     experiment = EXPERIMENTS[experiment_id]
     tasks = ", ".join(experiment["tasks"])
     learning = experiment.get("learn_estimates", learn_estimates)
+    options = _runner_options_for(experiment_id, runner_options)
     return (
         f"{experiment_id}: {experiment['name']} "
         f"[tasks={tasks}; solver={experiment['solver_strategy']}; "
         f"learn_estimates={'on' if learning else 'off'}; "
+        f"input_pattern={options.get('pattern', 'sinusoidal')}; "
+        f"carbon_pattern={options['carbon_pattern']}; "
+        f"carbon_alignment={options['carbon_request_alignment']}; "
+        f"capacity_tier_factors={options['capacity_tier_factors']}; "
+        f"seed={_seed_for(experiment_id, rep)}; "
         f"configured_batch_size={_batch_size_for(experiment_id)}; "
         f"threshold_position={_threshold_position_for(experiment_id, threshold_position_override):g}; "
         f"slots={COMMON_PARAMETERS['slots']}; "
@@ -306,6 +527,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Print the exact commands that would run without starting Docker.",
     )
     parser.add_argument(
+        "--rep",
+        type=int,
+        default=0,
+        metavar="X",
+        help="Add X to every experiment's configured seed (default: 0).",
+    )
+    duplicate_runs = parser.add_mutually_exclusive_group()
+    duplicate_runs.add_argument(
+        "--skip",
+        action="store_true",
+        help="Skip experiments whose run ID and effective seed already have a summary.",
+    )
+    duplicate_runs.add_argument(
+        "--force",
+        action="store_true",
+        help="Run even when matching run ID and seed summaries already exist.",
+    )
+    parser.add_argument(
         "--threshold-position",
         type=float,
         default=None,
@@ -313,6 +552,44 @@ def main(argv: list[str] | None = None) -> int:
             "Override the calibrated-profile error-threshold quantile for every "
             "selected experiment (0=min error, 1=max error)."
         ),
+    )
+    parser.add_argument(
+        "--pattern",
+        choices=("sinusoidal", "flat", "random"),
+        default=None,
+        help="Request-load pattern (default: sinusoidal).",
+    )
+    parser.add_argument(
+        "--carbon-pattern",
+        choices=("sinusoidal", "flat"),
+        default=None,
+        help="Synthetic grid-intensity pattern (flat carbon can be combined with sinusoidal demand).",
+    )
+    parser.add_argument(
+        "--carbon-request-alignment",
+        choices=("in-phase", "phase-opposition", "phase-shifted"),
+        default=None,
+        help="Relative phase of the synthetic carbon and sinusoidal demand waves.",
+    )
+    parser.add_argument(
+        "--carbon-phase-shift-fraction",
+        type=float,
+        default=None,
+        help="Shift fraction for phase-shifted alignment (range 0..0.5).",
+    )
+    parser.add_argument(
+        "--request-pattern-start",
+        choices=("low", "high"),
+        default=None,
+        help="Sinusoidal request demand is low at night or high at night.",
+    )
+    parser.add_argument(
+        "--capacity-tier-factors",
+        type=float,
+        nargs=2,
+        metavar=("FIRST", "SECOND"),
+        default=None,
+        help="Capacity tier caps as request-load multiples (default: 1.0 1.75).",
     )
     parser.add_argument(
         "--learn-estimates",
@@ -334,11 +611,44 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.rep < 0:
+        parser.error("--rep must be a non-negative integer")
     if args.threshold_position is not None and (
         not math.isfinite(args.threshold_position)
         or not 0.0 <= args.threshold_position <= 1.0
     ):
         parser.error("--threshold-position must be between 0 and 1")
+
+    if args.capacity_tier_factors is not None and (
+        not all(math.isfinite(factor) and factor > 0 for factor in args.capacity_tier_factors)
+        or args.capacity_tier_factors[1] <= args.capacity_tier_factors[0]
+    ):
+        parser.error("--capacity-tier-factors must be positive and strictly increasing")
+    runner_options = {
+        key: value
+        for key, value in {
+            "pattern": args.pattern,
+            "carbon_pattern": args.carbon_pattern,
+            "carbon_request_alignment": args.carbon_request_alignment,
+            "carbon_phase_shift_fraction": args.carbon_phase_shift_fraction,
+            "request_pattern_start": args.request_pattern_start,
+            "capacity_tier_factors": (
+                tuple(args.capacity_tier_factors)
+                if args.capacity_tier_factors is not None
+                else None
+            ),
+        }.items()
+        if value is not None
+    }
+    for experiment_id in (args.experiments or EXPERIMENTS):
+        options = _runner_options_for(experiment_id, runner_options)
+        if (
+            not math.isfinite(options["carbon_phase_shift_fraction"])
+            or not 0.0 <= options["carbon_phase_shift_fraction"] <= 0.5
+        ):
+            parser.error(
+                f"experiment {experiment_id} carbon phase shift must be between 0 and 0.5"
+            )
 
     if args.list:
         for experiment_id in EXPERIMENTS:
@@ -346,24 +656,72 @@ def main(argv: list[str] | None = None) -> int:
                 experiment_id,
                 args.threshold_position,
                 args.learn_estimates,
+                runner_options,
+                args.rep,
             ))
         return 0
 
     selected = args.experiments or list(EXPERIMENTS)
     try:
+        planned_seeds = {
+            experiment_id: _seed_for(experiment_id, args.rep)
+            for experiment_id in selected
+        }
         for experiment_id in selected:
             _threshold_position_for(experiment_id, args.threshold_position)
     except ValueError as exc:
         parser.error(str(exc))
 
+    if not args.force:
+        try:
+            existing = _existing_seed_runs(SNAPSHOTS_DIR, planned_seeds)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if existing and not args.skip and not args.dry_run:
+            collisions = "; ".join(
+                f"E{experiment_id} seed={planned_seeds[experiment_id]} "
+                f"({paths[0].relative_to(SNAPSHOTS_DIR)})"
+                for experiment_id, paths in sorted(existing.items())
+            )
+            parser.error(
+                "matching experiment/seed summaries already exist: "
+                f"{collisions}. Use --skip to continue with the others or --force to rerun."
+            )
+        if existing and args.dry_run and not args.skip:
+            print(
+                "Dry run: existing matching summaries do not block preview; "
+                "an actual run requires --skip or --force."
+            )
+        if args.skip:
+            for experiment_id, paths in sorted(existing.items()):
+                print(
+                    f"Skipping {experiment_id} seed={planned_seeds[experiment_id]} "
+                    f"(already saved: {paths[0].relative_to(SNAPSHOTS_DIR)})"
+                )
+            selected = [
+                experiment_id
+                for experiment_id in selected
+                if experiment_id not in existing
+            ]
+    else:
+        existing = {}
+
+    if not selected:
+        print("No experiments to run.")
+        return 0
+
     failures: list[tuple[str, int]] = []
     for index, experiment_id in enumerate(selected, start=1):
         command = _command_for(
-            experiment_id, args.threshold_position, args.learn_estimates
+            experiment_id,
+            args.threshold_position,
+            args.learn_estimates,
+            runner_options,
+            args.rep,
         )
         print(
             f"[{index}/{len(selected)}] "
-            f"{_describe(experiment_id, args.threshold_position, args.learn_estimates)}",
+            f"{_describe(experiment_id, args.threshold_position, args.learn_estimates, runner_options, args.rep)}",
             flush=True,
         )
         if args.dry_run:

@@ -44,16 +44,23 @@ def sigmoid(x: float, x0: float, k: float) -> float:
     return 1.0 / (1.0 + math.exp(-k * (x - x0)))
 
 
-def daylight_factor(slot: int, cycle_slots: int, transition_slope: float = 18.0) -> float:
+def daylight_factor(
+    slot: int,
+    cycle_slots: int,
+    transition_slope: float = 18.0,
+    phase_shift_fraction: float = 0.0,
+    sunrise_fraction: float = 0.25,
+    sunset_fraction: float = 0.75,
+) -> float:
     """Fraction of "daylight" for `slot` within a `cycle_slots`-long cycle.
 
     Returns 0.0 well into the night and ~1.0 at peak daylight, so callers can
     interpolate between a night maximum and a day minimum.
     """
     cycle = max(1, cycle_slots)
-    x = (slot % cycle) / cycle
-    rise = sigmoid(x, 0.25, transition_slope)
-    fall = sigmoid(x, 0.75, transition_slope)
+    x = ((slot % cycle) / cycle + phase_shift_fraction) % 1.0
+    rise = sigmoid(x, sunrise_fraction, transition_slope)
+    fall = sigmoid(x, sunset_fraction, transition_slope)
     return rise - fall
 
 
@@ -65,6 +72,12 @@ def forecast_value(
     night_max: float,
     day_min: float,
     noise_std: float,
+    inverted: bool = False,
+    phase_shift_fraction: float = 0.0,
+    pattern: str = "sinusoidal",
+    sunrise_fraction: float = 0.30,
+    sunset_fraction: float = 0.78,
+    transition_slope: float = 20.0,
 ) -> float:
     """Forecast carbon intensity (gCO₂/kWh) for `slot`.
 
@@ -73,7 +86,26 @@ def forecast_value(
     (adjacent slots do not jump independently) while remaining a pure function
     of the slot — the property a stateful RNG walk cannot offer.
     """
-    trend = night_max - (night_max - day_min) * daylight_factor(slot, cycle_slots)
+    if pattern == "flat":
+        baseline = (night_max + day_min) / 2.0
+        jitter = _seeded_rng(seed, "flat", slot).uniform(-0.1, 0.1)
+        return max(1.0, round(baseline * (1.0 + jitter), 6))
+    if pattern != "sinusoidal":
+        raise ValueError(f"unsupported carbon-intensity pattern {pattern!r}")
+    if not 0.0 <= phase_shift_fraction <= 0.5:
+        raise ValueError("phase_shift_fraction must be between 0 and 0.5")
+
+    daylight = daylight_factor(
+        slot,
+        cycle_slots,
+        transition_slope=transition_slope,
+        sunrise_fraction=sunrise_fraction,
+        sunset_fraction=sunset_fraction,
+        phase_shift_fraction=phase_shift_fraction,
+    )
+    if inverted:
+        daylight = 1.0 - daylight
+    trend = night_max - (night_max - day_min) * daylight
 
     if noise_std <= 0.0:
         return max(1.0, round(trend, 6))

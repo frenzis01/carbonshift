@@ -108,6 +108,7 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
         ],
         label="../../evening run",
         run_id="E30",
+        seed=123,
         total_elapsed_seconds=123.5,
         total_run_elapsed_seconds=456.5,
         threshold_position=0.75,
@@ -126,7 +127,7 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     captured_at = datetime.fromisoformat(record["captured_at_utc"].replace("Z", "+00:00"))
     local_captured_at = captured_at.astimezone(ZoneInfo("Europe/Rome"))
     assert record["snapshot_filename"] == (
-        f"evening-run_{local_captured_at.strftime('%H%M_%S')}_{record['snapshot_id']}_snapshot.json"
+        f"evening-run_seed123_{local_captured_at.strftime('%H%M_%S')}_{record['snapshot_id']}_snapshot.json"
     )
     assert len(record["snapshot_id"]) == 6
 
@@ -139,6 +140,7 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert summary["captured_at_utc"] == snapshot["captured_at_utc"]
     assert summary["source"] == snapshot["source"] == "emulation"
     assert summary["run_id"] == "E30"
+    assert summary["seed"] == snapshot["seed"] == 123
     assert summary["solver_strategy"] == "2f_replan"
     assert summary["configured_batch_size"] == 4
     assert summary["total_elapsed_seconds"] == 123.5

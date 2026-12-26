@@ -15,6 +15,7 @@ exactly one new class plus one `build_source()` branch — nothing else
 """
 from __future__ import annotations
 
+import math
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -166,7 +167,30 @@ class SyntheticCarbonIntensitySource(CarbonIntensitySource):
         noise_std: float,
         actual_jitter_std: float,
         cycle_origin_slot: int = 0,
+        pattern: str = "sinusoidal",
+        request_alignment: str = "in-phase",
+        request_pattern_start: str = "low",
+        phase_shift_fraction: float = 0.25,
+        sunrise_fraction: float = 0.30,
+        sunset_fraction: float = 0.78,
+        transition_slope: float = 20.0,
     ) -> None:
+        if pattern not in {"sinusoidal", "flat"}:
+            raise ValueError("generator pattern must be 'sinusoidal' or 'flat'")
+        if request_alignment not in {
+            "in-phase",
+            "phase-opposition",
+            "phase-shifted",
+        }:
+            raise ValueError(f"unknown request/carbon alignment {request_alignment!r}")
+        if request_pattern_start not in {"low", "high"}:
+            raise ValueError("request pattern start must be 'low' or 'high'")
+        if (
+            not math.isfinite(phase_shift_fraction)
+            or not 0.0 <= phase_shift_fraction <= 0.5
+        ):
+            raise ValueError("phase shift fraction must be between 0 and 0.5")
+
         self._seed = seed
         self._slot_minutes = slot_minutes
         self._epoch = as_utc(epoch)
@@ -176,6 +200,19 @@ class SyntheticCarbonIntensitySource(CarbonIntensitySource):
         self._cycle_origin_slot = cycle_origin_slot
         self._noise_std = noise_std
         self._actual_jitter_std = actual_jitter_std
+        self._pattern = pattern
+        self._request_alignment = request_alignment
+        requests_high_by_day = request_pattern_start == "low"
+        if request_alignment == "phase-opposition":
+            requests_high_by_day = not requests_high_by_day
+        carbon_high_by_day = day_min > night_max
+        self._inverted = carbon_high_by_day != requests_high_by_day
+        self._phase_shift_fraction = (
+            phase_shift_fraction if request_alignment == "phase-shifted" else 0.0
+        )
+        self._sunrise_fraction = sunrise_fraction
+        self._sunset_fraction = sunset_fraction
+        self._transition_slope = transition_slope
 
     # ── generation ────────────────────────────────────────────────────────
 
@@ -188,6 +225,12 @@ class SyntheticCarbonIntensitySource(CarbonIntensitySource):
             night_max=self._night_max,
             day_min=self._day_min,
             noise_std=self._noise_std,
+            inverted=self._inverted,
+            phase_shift_fraction=self._phase_shift_fraction,
+            pattern=self._pattern,
+            sunrise_fraction=self._sunrise_fraction,
+            sunset_fraction=self._sunset_fraction,
+            transition_slope=self._transition_slope,
         )
 
     # ── port implementation ───────────────────────────────────────────────
@@ -224,6 +267,9 @@ class SyntheticCarbonIntensitySource(CarbonIntensitySource):
             "ok": True,
             "seed": self._seed,
             "cycle_slots": self._cycle_slots,
+            "pattern": self._pattern,
+            "request_alignment": self._request_alignment,
+            "phase_shift_fraction": self._phase_shift_fraction,
             "detail": "synthetic/deterministic — emulation and offline use",
         }
 
@@ -324,6 +370,13 @@ def build_source(settings, *, cycle_origin_slot: int = 0) -> CarbonIntensitySour
             cycle_origin_slot=cycle_origin_slot,
             noise_std=settings.generator_noise_std,
             actual_jitter_std=settings.actual_jitter_std,
+            pattern=settings.generator_pattern,
+            request_alignment=settings.generator_request_alignment,
+            request_pattern_start=settings.generator_request_pattern_start,
+            phase_shift_fraction=settings.generator_phase_shift_fraction,
+            sunrise_fraction=settings.generator_sunrise_fraction,
+            sunset_fraction=settings.generator_sunset_fraction,
+            transition_slope=settings.generator_transition_slope,
         )
     if role == "remote":
         return RemoteCarbonIntensitySource(

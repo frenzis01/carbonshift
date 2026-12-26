@@ -47,6 +47,13 @@ curl -X POST localhost:9100/v1/advance-slot -H 'Content-Type: application/json' 
 | `PROVIDER_EPOCH` | `2020-01-01T00:00:00+00:00` | Origin of global slot 0 |
 | `PROVIDER_FORECAST_HORIZON_SLOTS` | `24` | Future-slot lookahead; includes the current slot too, so 24 produces 25 forecast points |
 | `PROVIDER_GENERATOR_CYCLE_SLOTS` | `1440 / PROVIDER_SLOT_MINUTES` | Synthetic forecast cycle; defaults to one local day |
+| `PROVIDER_GENERATOR_PATTERN` | `sinusoidal` | Local forecast shape: `sinusoidal` or a midpoint baseline with deterministic ±10% jitter (`flat`) |
+| `PROVIDER_GENERATOR_REQUEST_ALIGNMENT` | `in-phase` | Carbon/request relation for the synthetic sine: `in-phase`, `phase-opposition`, or `phase-shifted` |
+| `PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION` | `0.25` | Shift fraction used only for `phase-shifted`, in the range 0–0.5 |
+| `PROVIDER_GENERATOR_REQUEST_PATTERN_START` | `low` | Request pattern orientation: `low` means demand peaks by day; `high` means it peaks at night |
+| `PROVIDER_GENERATOR_SUNRISE_FRACTION` | `0.30` | Daylight rise point as a fraction of the daily cycle |
+| `PROVIDER_GENERATOR_SUNSET_FRACTION` | `0.78` | Daylight fall point as a fraction of the daily cycle |
+| `PROVIDER_GENERATOR_TRANSITION_SLOPE` | `20.0` | Steepness of the synthetic day/night transition |
 | `PROVIDER_MANUAL_CLOCK` | `0` | Freeze time for provider-driven emulation; never in production |
 | `TZ` | `UTC` in Compose | Local timezone used to choose emulation midnight; keep identical across services |
 | `CARBONSHIFT_URL` | `http://localhost:8080` | Primary peer to notify |

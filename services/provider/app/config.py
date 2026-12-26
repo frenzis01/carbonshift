@@ -77,6 +77,25 @@ class Settings:
     generator_day_min: float = float(os.environ.get("PROVIDER_GENERATOR_DAY_MIN", "70.0"))
     generator_noise_std: float = float(os.environ.get("PROVIDER_GENERATOR_NOISE_STD", "2.0"))
     generator_cycle_slots: int = _generator_cycle_slots_from_environment()
+    generator_pattern: str = os.environ.get("PROVIDER_GENERATOR_PATTERN", "sinusoidal")
+    generator_request_alignment: str = os.environ.get(
+        "PROVIDER_GENERATOR_REQUEST_ALIGNMENT", "in-phase"
+    )
+    generator_request_pattern_start: str = os.environ.get(
+        "PROVIDER_GENERATOR_REQUEST_PATTERN_START", "low"
+    )
+    generator_phase_shift_fraction: float = float(
+        os.environ.get("PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION", "0.25")
+    )
+    generator_sunrise_fraction: float = float(
+        os.environ.get("PROVIDER_GENERATOR_SUNRISE_FRACTION", "0.30")
+    )
+    generator_sunset_fraction: float = float(
+        os.environ.get("PROVIDER_GENERATOR_SUNSET_FRACTION", "0.78")
+    )
+    generator_transition_slope: float = float(
+        os.environ.get("PROVIDER_GENERATOR_TRANSITION_SLOPE", "20.0")
+    )
 
     # ── synthetic "actual" (local role only) ──────────────────────────────
     # A `local` provider has no real measurement to report, so it perturbs

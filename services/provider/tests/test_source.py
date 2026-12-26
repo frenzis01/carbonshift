@@ -97,6 +97,45 @@ def test_local_varies_between_night_and_day_within_a_cycle():
     assert max(values) - min(values) > 10.0
 
 
+def test_local_default_carbon_wave_is_in_phase_with_daytime_request_load():
+    values = [
+        p.forecast
+        for p in _local(noise_std=0.0, cycle_slots=24).forecast(0, 24)
+    ]
+
+    assert values[12] > values[0]
+
+
+def test_local_carbon_alignment_can_be_opposed_or_shifted():
+    opposed = _local(
+        noise_std=0.0,
+        cycle_slots=24,
+        request_alignment="phase-opposition",
+    ).forecast(0, 24)
+    shifted = _local(
+        noise_std=0.0,
+        cycle_slots=24,
+        request_alignment="phase-shifted",
+        phase_shift_fraction=0.25,
+    ).forecast(0, 24)
+
+    assert opposed[0].forecast > opposed[12].forecast
+    assert [point.forecast for point in shifted] != [
+        point.forecast
+        for point in _local(noise_std=0.0, cycle_slots=24).forecast(0, 24)
+    ]
+
+
+def test_local_flat_carbon_is_seeded_and_within_ten_percent_of_midpoint():
+    first = _local(pattern="flat").forecast(0, 48)
+    second = _local(pattern="flat").forecast(0, 48)
+
+    assert [point.forecast for point in first] == [
+        point.forecast for point in second
+    ]
+    assert all(103.5 <= point.forecast <= 126.5 for point in first)
+
+
 def test_zero_noise_still_produces_a_smooth_curve():
     values = [p.forecast for p in _local(noise_std=0.0).forecast(0, 6)]
     # Adjacent slots should be close when noise is disabled.

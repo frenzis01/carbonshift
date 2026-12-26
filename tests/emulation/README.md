@@ -17,12 +17,45 @@ python tests/emulation/run_emulations.py
 # Run only selected experiments, in the order supplied.
 python tests/emulation/run_emulations.py 00 01 30
 
+# Repeat with a different seed (adds 1 to every catalogue seed).
+python tests/emulation/run_emulations.py 00 01 30 --rep 1
+
 # Override the calibrated-profile error quantile for these experiments.
 python tests/emulation/run_emulations.py 10 11 --threshold-position 0.75
 
 # Disable the default estimate learning for these experiments.
 python tests/emulation/run_emulations.py 10 11 --no-learn-estimates
+
+# Flat demand with a sinusoidal carbon curve; choose alignment and tier caps.
+python tests/emulation/run_emulations.py 30 --pattern flat --carbon-pattern sinusoidal \
+  --carbon-request-alignment phase-opposition --capacity-tier-factors 1.0 1.75
 ```
+
+`--rep X` adds `X` to each experiment's configured seed (including test-specific seeds). The effective seed is passed to the runner, stored in both JSON documents, and included in both filenames as `_seedN`. Before starting, the catalogue checks for an existing summary with the same experiment ID and seed. For older catalogue summaries without seed metadata, it assumes that experiment's configured base seed. By default, any match aborts the invocation before any test starts. Use `--skip` to run only tests without a matching summary, or `--force` to rerun matching tests. Duplicate detection is per experiment ID and seed, so different solver tests may share a seed for paired comparisons. `--dry-run` still previews matching runs without requiring `--force`.
+
+## Input/carbon waves and capacity tiers
+
+Emulation defaults to sinusoidal request demand and a sinusoidal carbon forecast **in phase** (both peak during the day); request demand is low at night by default. Select the relation with `--carbon-request-alignment in-phase|phase-opposition|phase-shifted`. The shifted mode uses `--carbon-phase-shift-fraction` (0–0.5, default 0.25). `--pattern flat` makes request load flat; `--carbon-pattern flat` makes carbon flat with deterministic ±10% jitter. Thus `--pattern flat --carbon-pattern sinusoidal` is flat+sine. For high demand at night, use `--request-pattern-start high`. These options are supported by `run_emulations.py` and the canonical `run_emulation_test.sh` launcher:
+
+```sh
+# Default in-phase sinusoidal load and carbon.
+python tests/emulation/run_emulations.py 30 --dry-run
+
+# Phase opposition, or a quarter-cycle phase shift.
+python tests/emulation/run_emulations.py 30 --carbon-request-alignment phase-opposition --dry-run
+python tests/emulation/run_emulations.py 30 --carbon-request-alignment phase-shifted \
+  --carbon-phase-shift-fraction 0.25 --dry-run
+
+# Flat demand with a sinusoidal carbon curve.
+python tests/emulation/run_emulations.py 30 --pattern flat --carbon-pattern sinusoidal --dry-run
+
+# Use 1.0x and 1.75x average load as the finite capacity-tier caps.
+python tests/emulation/run_emulations.py 30 --capacity-tier-factors 1.0 1.75 --dry-run
+```
+
+The provider is configured when the shell launcher starts Compose; it exports `PROVIDER_GENERATOR_PATTERN`, `PROVIDER_GENERATOR_REQUEST_ALIGNMENT`, `PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION`, and `PROVIDER_GENERATOR_REQUEST_PATTERN_START` before starting the provider. If you start Compose manually, set those variables in the shell or `.env` before `docker compose up`. Their defaults are in `services/provider/app/config.py` and the `provider` service in `docker-compose.yml`. The battery reference has analogous settings in `tests/battery/multiple_runs.py` (`CARBON_REQUEST_ALIGNMENT`, `CARBON_PHASE_SHIFT_FRACTION`, `REQUEST_PATTERN_START`).
+
+Capacity tier caps default to 1.0× and 1.75× the average aggregate per-slot request load; the overflow tier remains 5×. Override the two cap factors with `--capacity-tier-factors FIRST SECOND`, for example `--capacity-tier-factors 1.0 2.0`. The factors change the tier caps, not the tier multipliers.
 
 ## Experiment catalogue
 
@@ -36,6 +69,10 @@ The catalogue is organized by workload, in ascending ID order:
 | 30-35 | TEXT, QA, NER | 3 |
 
 Within each workload, the experiments cover 2F, 2F with replanning, CarbonShift-DP, Bandit, disabled estimate learning, and a 0.75 threshold position.
+
+The 6* NER threshold sweep uses sinusoidal demand and in-phase sinusoidal carbon intensity. The 7* sweep uses the same sinusoidal demand with flat carbon intensity. These settings are attached to the individual experiment entries, so the generated command and the printed dry-run description agree.
+
+`--rep X` adds `X` to each experiment's configured seed. For example, if an experiment's seed is 27, `--rep 2` runs it with seed 29; experiments configured with seed 42 become 44. The effective seed is written into both JSON filenames and both JSON documents. Before launching anything, the runner checks for a previous summary with the same experiment ID and effective seed. A match aborts the whole invocation by default; `--skip` omits only already-run matching experiments, while `--force` runs them again. The duplicate check is per experiment ID plus seed so matched solver comparisons can intentionally share a seed.
 
 | ID | Solver / variant | Seed | Batch size |
 |---:|---|---:|---:|

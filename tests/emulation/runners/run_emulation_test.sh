@@ -6,7 +6,7 @@ usage() {
 Run a complete Docker Compose emulation with the selected CarbonShift solver.
 
 Usage:
-  bash tests/emulation/runners/run_emulation_test.sh --solver-strategy NAME [--batch-size N] [--threshold-position 0.4] [--learn-estimates] [runner options]
+  bash tests/emulation/runners/run_emulation_test.sh --solver-strategy NAME [--carbon-request-alignment MODE] [--carbon-pattern PATTERN] [--capacity-tier-factors FIRST SECOND] [runner options]
 
 `--batch-size` configures CarbonShift's threshold for dispatching a full batch
 (default: 4). Runner options such as --task, --slots, --per-slot, --seed, and
@@ -16,6 +16,12 @@ flavour errors (0 to 1). `--learn-estimates` makes CarbonShift adjust flavour
 duration and error estimates from executor results (off by default). NAME must be registered
 by the CarbonShift backend; use 2f_replan for the 2F engine with replanning.
 Without --task, all three task kinds are run on their matching clients.
+
+Carbon alignment defaults to in-phase. Use --carbon-request-alignment with
+in-phase, phase-opposition, or phase-shifted; --carbon-pattern flat selects a
+flat carbon baseline while leaving request load sinusoidal. --pattern flat
+selects flat request load. Capacity caps default to 1.0x and 1.75x the
+aggregate per-slot request load.
 EOF
 }
 
@@ -23,6 +29,12 @@ solver_strategy=""
 batch_size="${CARBONSHIFT_BATCH_SIZE:-4}"
 threshold_position="${CLIENT_QOS_PROFILE_THRESHOLD_POSITION:-0.4}"
 learn_estimates="${CARBONSHIFT_LEARN_ESTIMATES:-0}"
+carbon_pattern="${PROVIDER_GENERATOR_PATTERN:-sinusoidal}"
+carbon_alignment="${PROVIDER_GENERATOR_REQUEST_ALIGNMENT:-in-phase}"
+carbon_phase_shift="${PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION:-0.25}"
+request_pattern_start="${PROVIDER_GENERATOR_REQUEST_PATTERN_START:-low}"
+tier_first="${CARBONSHIFT_CAPACITY_TIER_FIRST_FACTOR:-1.0}"
+tier_second="${CARBONSHIFT_CAPACITY_TIER_SECOND_FACTOR:-1.75}"
 runner_args=()
 while (($#)); do
     case "$1" in
@@ -56,6 +68,47 @@ while (($#)); do
         --learn-estimates)
             learn_estimates=1
             shift
+            ;;
+        --carbon-pattern)
+            if (($# < 2)); then
+                echo "--carbon-pattern requires a value" >&2
+                exit 2
+            fi
+            carbon_pattern=$2
+            shift 2
+            ;;
+        --carbon-request-alignment)
+            if (($# < 2)); then
+                echo "--carbon-request-alignment requires a value" >&2
+                exit 2
+            fi
+            carbon_alignment=$2
+            shift 2
+            ;;
+        --carbon-phase-shift-fraction)
+            if (($# < 2)); then
+                echo "--carbon-phase-shift-fraction requires a value" >&2
+                exit 2
+            fi
+            carbon_phase_shift=$2
+            shift 2
+            ;;
+        --request-pattern-start)
+            if (($# < 2)); then
+                echo "--request-pattern-start requires a value" >&2
+                exit 2
+            fi
+            request_pattern_start=$2
+            shift 2
+            ;;
+        --capacity-tier-factors)
+            if (($# < 3)); then
+                echo "--capacity-tier-factors requires FIRST and SECOND values" >&2
+                exit 2
+            fi
+            tier_first=$2
+            tier_second=$3
+            shift 3
             ;;
         --help|-h)
             usage
@@ -92,6 +145,36 @@ then
     exit 2
 fi
 
+if [[ "$carbon_pattern" != sinusoidal && "$carbon_pattern" != flat ]]; then
+    echo "--carbon-pattern must be sinusoidal or flat" >&2
+    exit 2
+fi
+if [[ "$carbon_alignment" != in-phase && "$carbon_alignment" != phase-opposition && "$carbon_alignment" != phase-shifted ]]; then
+    echo "--carbon-request-alignment must be in-phase, phase-opposition, or phase-shifted" >&2
+    exit 2
+fi
+if [[ "$request_pattern_start" != low && "$request_pattern_start" != high ]]; then
+    echo "--request-pattern-start must be low or high" >&2
+    exit 2
+fi
+if ! python3 - "$carbon_phase_shift" "$tier_first" "$tier_second" <<'PY'
+import math
+import sys
+
+try:
+    phase, first, second = map(float, sys.argv[1:])
+except ValueError:
+    raise SystemExit(1)
+if not (math.isfinite(phase) and 0 <= phase <= 0.5):
+    raise SystemExit(1)
+if not (math.isfinite(first) and math.isfinite(second) and 0 < first < second):
+    raise SystemExit(1)
+PY
+then
+    echo "phase shift must be 0..0.5 and capacity factors must be positive/increasing" >&2
+    exit 2
+fi
+
 compose_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$compose_dir"
 
@@ -106,11 +189,19 @@ export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export PROVIDER_CLIENT_URLS="http://client:8100,http://client-2:8100,http://client-3:8100"
 export CARBONSHIFT_SOLVER_STRATEGY="$solver_strategy"
 export CARBONSHIFT_BATCH_SIZE="$batch_size"
+export CARBONSHIFT_CAPACITY_TIER_FIRST_FACTOR="$tier_first"
+export CARBONSHIFT_CAPACITY_TIER_SECOND_FACTOR="$tier_second"
 export CARBONSHIFT_LEARN_ESTIMATES="$learn_estimates"
 export SNAPSHOT_OWNER_UID="${SNAPSHOT_OWNER_UID:-$(id -u)}"
 export SNAPSHOT_OWNER_GID="${SNAPSHOT_OWNER_GID:-$(id -g)}"
 export CLIENT_QOS_PROFILE_THRESHOLD_POSITION="$threshold_position"
+export PROVIDER_GENERATOR_PATTERN="$carbon_pattern"
+export PROVIDER_GENERATOR_REQUEST_ALIGNMENT="$carbon_alignment"
+export PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION="$carbon_phase_shift"
+export PROVIDER_GENERATOR_REQUEST_PATTERN_START="$request_pattern_start"
 runner_args+=(--threshold-position "$threshold_position")
+runner_args+=(--request-pattern-start "$request_pattern_start")
+runner_args+=(--capacity-tier-factors "$tier_first" "$tier_second")
 
 # Include Compose teardown/build/startup in the full-run timer, in addition to
 # the Python runner's setup and emulation phase.

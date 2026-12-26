@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import random
 import time
@@ -121,15 +122,24 @@ def _default_profile_id(task: str, profile_version: str) -> str:
     return f"{task}-calibrated-{profile_version}"
 
 
-def build_capacity_tiers(requests_per_slot: int) -> list[dict[str, int | float | None]]:
-    """Build the old emulation pricing ladder from its requests-per-slot setting.
+def build_capacity_tiers(
+    requests_per_slot: int,
+    factors: tuple[float, float] = (1.0, 1.75),
+) -> list[dict[str, int | float | None]]:
+    """Scale the global capacity caps from aggregate requests per slot.
 
     The ladder is global and affects every client/profile using Carbonshift.
     The second finite bound is kept strictly above the first even for tiny
     workloads (for example, `--per-slot 1`).
     """
-    base = max(1, requests_per_slot)
-    middle = max(base + 1, int(base * 1.5))
+    first_factor, second_factor = factors
+    if (
+        not all(math.isfinite(factor) and factor > 0 for factor in factors)
+        or second_factor <= first_factor
+    ):
+        raise ValueError("capacity tier factors must be positive and strictly increasing")
+    base = max(1, math.ceil(requests_per_slot * first_factor))
+    middle = max(base + 1, math.ceil(requests_per_slot * second_factor))
     return [
         {"max_requests": base, "multiplier": 1.0},
         {"max_requests": middle, "multiplier": 1.5},
@@ -226,7 +236,21 @@ def main() -> None:
     parser.add_argument("--slots", type=int, default=3)
     parser.add_argument("--per-slot", type=int, default=20)
     parser.add_argument("--pattern", default="sinusoidal", choices=["flat", "sinusoidal", "random"],
-                         help="Pattern for request generation per slot (default: flat).")
+                         help="Request-load pattern (default: sinusoidal).")
+    parser.add_argument(
+        "--request-pattern-start",
+        choices=["low", "high"],
+        default=os.environ.get("PROVIDER_GENERATOR_REQUEST_PATTERN_START", "low"),
+        help="For sinusoidal load, whether demand is low at night or high at night.",
+    )
+    parser.add_argument(
+        "--capacity-tier-factors",
+        type=float,
+        nargs=2,
+        metavar=("FIRST", "SECOND"),
+        default=(1.0, 1.75),
+        help="Capacity caps as multiples of aggregate requests/slot (default: 1.0 1.75).",
+    )
     parser.add_argument("--slot-minutes", type=float, default=settings.provider_slot_minutes)
     parser.add_argument("--source", default="synthetic", choices=["synthetic", "dataset"])
     parser.add_argument("--seed", type=int, default=None,
@@ -284,10 +308,14 @@ def main() -> None:
         targets = _resolve_targets(args.client_urls, args.tasks, args.qos_profile_ids)
     except ValueError as exc:
         parser.error(str(exc))
+    try:
+        build_capacity_tiers(args.per_slot * len(targets), tuple(args.capacity_tier_factors))
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if not args.no_global_capacity_tiers:
         total_per_slot = args.per_slot * len(targets)
-        tiers = build_capacity_tiers(total_per_slot)
+        tiers = build_capacity_tiers(total_per_slot, tuple(args.capacity_tier_factors))
         try:
             force_set_global_capacity_tiers(tiers)
         except CarbonshiftError as exc:
@@ -358,6 +386,7 @@ def main() -> None:
             pattern=args.pattern,
             reference=reference,
             qos_profile_id=qos_profile_id,
+            request_pattern_start=args.request_pattern_start,
         )
         resp = requests.post(
             f"{target.client_url}/run/send-plan",
@@ -501,6 +530,7 @@ def main() -> None:
                 clients=summary_records,
                 label=args.snapshot_label,
                 run_id=args.run_id,
+                seed=seed,
                 total_elapsed_seconds=total_elapsed_seconds,
                 total_run_elapsed_seconds=total_run_elapsed_seconds,
                 threshold_position=args.threshold_position,

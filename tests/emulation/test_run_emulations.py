@@ -1,6 +1,7 @@
 """Tests for the emulation experiment catalogue and command construction."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -68,6 +69,136 @@ def test_command_uses_each_task_and_unique_snapshot_label():
         "--learn-estimates",
     ]
     assert command[command.index("--task") + 1] == "text_generation"
+    assert command[command.index("--carbon-request-alignment") + 1] == "in-phase"
+    assert command[command.index("--capacity-tier-factors") + 1:
+                   command.index("--capacity-tier-factors") + 3] == ["1.0", "1.75"]
+
+
+def test_rep_is_added_to_each_experiment_seed_and_recorded_in_command():
+    assert run_emulations._seed_for("30", rep=5) == 47
+    command = run_emulations._command_for("30", rep=5)
+    assert command[command.index("--seed") + 1] == "47"
+
+
+def test_existing_seed_lookup_matches_experiment_and_seed_only(tmp_path):
+    (tmp_path / "20261226").mkdir()
+    (tmp_path / "20261226" / "E10_seed27_run_summary.json").write_text(
+        json.dumps({"run_id": "E10", "seed": 27}),
+        encoding="utf-8",
+    )
+    (tmp_path / "20261226" / "E11_seed27_run_summary.json").write_text(
+        json.dumps({"run_id": "E11", "seed": 27}),
+        encoding="utf-8",
+    )
+
+    matches = run_emulations._existing_seed_runs(
+        tmp_path,
+        {"E10": 27, "E11": 28, "E12": 27},
+    )
+
+    assert list(matches) == ["E10"]
+    assert matches["E10"][0].name == "E10_seed27_run_summary.json"
+
+
+def test_existing_seed_lookup_recovers_seed_from_seed_tagged_filename(tmp_path):
+    (tmp_path / "E10_seed27_run_summary.json").write_text(
+        json.dumps({"run_id": "E10"}),
+        encoding="utf-8",
+    )
+
+    matches = run_emulations._existing_seed_runs(tmp_path, {"E10": 27})
+
+    assert "E10" in matches
+
+
+def test_existing_legacy_summary_uses_catalogue_base_seed(tmp_path):
+    (tmp_path / "E10_legacy_summary.json").write_text(
+        json.dumps({"run_id": "E10"}),
+        encoding="utf-8",
+    )
+
+    assert "10" in run_emulations._existing_seed_runs(tmp_path, {"10": 27})
+    assert "10" not in run_emulations._existing_seed_runs(tmp_path, {"10": 28})
+
+
+def test_duplicate_seed_stops_before_subprocess_unless_skip_or_force(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
+    (tmp_path / "E10_seed27_summary.json").write_text(
+        json.dumps({"run_id": "E10", "seed": 27}),
+        encoding="utf-8",
+    )
+    executed = []
+    monkeypatch.setattr(
+        run_emulations.subprocess,
+        "run",
+        lambda command, **kwargs: executed.append(command)
+        or type("Result", (), {"returncode": 0})(),
+    )
+
+    try:
+        run_emulations.main(["10"])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("duplicate seed should require --skip or --force")
+    assert not executed
+    assert "Use --skip" in capsys.readouterr().err
+
+    assert run_emulations.main(["10", "11", "--skip"]) == 0
+    assert len(executed) == 1
+    assert executed[0][executed[0].index("--run-id") + 1] == "E11"
+
+    executed.clear()
+    assert run_emulations.main(["10", "--force"]) == 0
+    assert len(executed) == 1
+    assert executed[0][executed[0].index("--seed") + 1] == "27"
+
+
+def test_dry_run_can_preview_a_seed_that_already_exists(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
+    (tmp_path / "E10_seed27_summary.json").write_text(
+        json.dumps({"run_id": "E10", "seed": 27}),
+        encoding="utf-8",
+    )
+
+    assert run_emulations.main(["10", "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert "existing matching summaries do not block preview" in output
+    assert "--seed 27" in output
+
+
+def test_wave_and_capacity_settings_are_overridable_from_catalogue_cli(capsys):
+    assert run_emulations.main([
+        "30",
+        "--carbon-request-alignment", "phase-opposition",
+        "--pattern", "flat",
+        "--carbon-pattern", "sinusoidal",
+        "--capacity-tier-factors", "1.0", "2.0",
+        "--dry-run",
+    ]) == 0
+
+    output = capsys.readouterr().out
+    assert "input_pattern=flat" in output
+    assert "carbon_pattern=sinusoidal" in output
+    assert "carbon_alignment=phase-opposition" in output
+    assert "capacity_tier_factors=(1.0, 2.0)" in output
+    assert "--carbon-request-alignment phase-opposition" in output
+    assert "--capacity-tier-factors 1.0 2.0" in output
+
+
+def test_tests_60_and_70_have_wave_settings_matching_their_descriptions():
+    in_phase = run_emulations._command_for("60")
+    flat_carbon = run_emulations._command_for("70")
+
+    assert in_phase[in_phase.index("--carbon-pattern") + 1] == "sinusoidal"
+    assert in_phase[in_phase.index("--carbon-request-alignment") + 1] == "phase-opposition"
+    assert in_phase[in_phase.index("--pattern") + 1] == "sinusoidal"
+    assert flat_carbon[flat_carbon.index("--pattern") + 1] == "sinusoidal"
+    assert flat_carbon[flat_carbon.index("--carbon-pattern") + 1] == "flat"
 
 
 def test_estimate_learning_is_disabled_for_learning_disabled_variants():

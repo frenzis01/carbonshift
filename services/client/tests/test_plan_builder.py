@@ -79,3 +79,41 @@ def test_build_requests_generates_reproducible_zero_to_fourteen_slot_deadlines(m
         slack_slots.add(int(slack))
     assert min(slack_slots) == 0
     assert max(slack_slots) == plan_builder.MAX_DEADLINE_SLACK_SLOTS
+
+
+def test_sinusoidal_request_start_can_invert_the_daytime_load_wave():
+    low_at_night = plan_builder._request_rate_per_slot(
+        total_slots=24,
+        cycle_slots=24,
+        requests_per_slot=20,
+    )
+    high_at_night = plan_builder._request_rate_per_slot(
+        total_slots=24,
+        cycle_slots=24,
+        requests_per_slot=20,
+        inverted=True,
+    )
+
+    assert low_at_night[12] > low_at_night[0]
+    assert high_at_night[0] > high_at_night[12]
+
+
+def test_build_requests_accepts_high_at_night_sinusoidal_demand(monkeypatch):
+    monkeypatch.setattr(
+        plan_builder,
+        "load_examples",
+        lambda task, count, seed, source: [{"input": {"prompt": str(i)}} for i in range(count)],
+    )
+
+    requests = plan_builder.build_requests(
+        "text_generation",
+        total_slots=24,
+        per_slot_avg=10,
+        slot_minutes=60,
+        source="synthetic",
+        seed=1,
+        pattern="sinusoidal",
+        request_pattern_start="high",
+    )
+
+    assert requests
