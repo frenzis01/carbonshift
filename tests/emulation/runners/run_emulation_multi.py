@@ -41,7 +41,10 @@ from common.snapshots import (  # noqa: E402
     default_snapshot_directory,
     export_emulation_snapshot,
 )
-from emulation_report import print_emulation_report  # noqa: E402
+from emulation_report import (  # noqa: E402
+    print_emulation_report,
+    total_run_started_at,
+)
 from app.carbonshift_client import (  # noqa: E402
     CarbonshiftError,
     force_set_global_capacity_tiers,
@@ -201,6 +204,7 @@ def _resolve_targets(
 
 
 def main() -> None:
+    total_run_start_epoch = total_run_started_at()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--client-url",
@@ -487,6 +491,7 @@ def main() -> None:
             logger.warning("could not fetch metrics summary for client=%s: %s", target.client_url, exc)
         summary_records.append(summary_record)
 
+    total_run_elapsed_seconds = max(0.0, time.time() - total_run_start_epoch)
     exported_files = None
     if not args.no_snapshot:
         try:
@@ -497,6 +502,7 @@ def main() -> None:
                 label=args.snapshot_label,
                 run_id=args.run_id,
                 total_elapsed_seconds=total_elapsed_seconds,
+                total_run_elapsed_seconds=total_run_elapsed_seconds,
                 threshold_position=args.threshold_position,
             )
         except (SnapshotError, OSError, TypeError, ValueError) as exc:

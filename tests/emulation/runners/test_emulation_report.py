@@ -6,7 +6,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from emulation_report import print_emulation_report
+from emulation_report import print_emulation_report, total_run_started_at
+
+
+def test_total_run_start_uses_launcher_timestamp(monkeypatch):
+    monkeypatch.setenv("CARBONSHIFT_EMULATION_START_EPOCH", "123.5")
+
+    assert total_run_started_at() == 123.5
+
+
+def test_total_run_start_falls_back_to_runner_entry(monkeypatch):
+    monkeypatch.delenv("CARBONSHIFT_EMULATION_START_EPOCH", raising=False)
+    monkeypatch.setattr("emulation_report.time.time", lambda: 456.0)
+
+    assert total_run_started_at() == 456.0
 
 
 def test_print_emulation_report_shows_only_run_summary_and_export_paths(capsys):

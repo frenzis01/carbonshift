@@ -109,6 +109,7 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
         label="../../evening run",
         run_id="E30",
         total_elapsed_seconds=123.5,
+        total_run_elapsed_seconds=456.5,
         threshold_position=0.75,
     )
 
@@ -141,6 +142,9 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert summary["solver_strategy"] == "2f_replan"
     assert summary["configured_batch_size"] == 4
     assert summary["total_elapsed_seconds"] == 123.5
+    assert summary["total_run_elapsed_seconds"] == 456.5
+    assert snapshot["total_elapsed_seconds"] == 123.5
+    assert snapshot["total_run_elapsed_seconds"] == 456.5
     assert summary["cumulative_executor_time_sec"] == 15.0
     assert summary["threshold_position"] == 0.75
     assert summary["final_global_error_avg"] == 8.5

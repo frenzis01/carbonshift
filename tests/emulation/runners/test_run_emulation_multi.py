@@ -137,6 +137,7 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
         "--no-register",
         "--run-id", "E10",
     ])
+    monkeypatch.setenv("CARBONSHIFT_EMULATION_START_EPOCH", "100")
     monkeypatch.setattr(run_emulation_multi, "build_requests", fake_build_requests)
     monkeypatch.setattr(
         run_emulation_multi,
@@ -154,6 +155,7 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
         },
     )
     monkeypatch.setattr(run_emulation_multi.time, "sleep", lambda _: None)
+    monkeypatch.setattr(run_emulation_multi.time, "time", lambda: 145.0)
     monotonic_values = iter((100.0, 145.0))
     monkeypatch.setattr(
         run_emulation_multi.time,
@@ -185,4 +187,5 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
     ]
     assert exported_snapshots[0]["run_id"] == "E10"
     assert exported_snapshots[0]["total_elapsed_seconds"] == 45.0
+    assert exported_snapshots[0]["total_run_elapsed_seconds"] == 45.0
     assert exported_snapshots[0]["threshold_position"] == 0.4

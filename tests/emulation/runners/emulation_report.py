@@ -2,7 +2,20 @@
 from __future__ import annotations
 
 import math
+import os
+import time
 from typing import Any
+
+
+def total_run_started_at() -> float:
+    """Use the launcher timestamp when available, otherwise runner entry time."""
+    value = os.environ.get("CARBONSHIFT_EMULATION_START_EPOCH")
+    if value is None:
+        return time.time()
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError("CARBONSHIFT_EMULATION_START_EPOCH must be numeric") from exc
 
 
 def print_emulation_report(

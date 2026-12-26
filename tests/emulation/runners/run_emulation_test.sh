@@ -112,6 +112,9 @@ export SNAPSHOT_OWNER_GID="${SNAPSHOT_OWNER_GID:-$(id -g)}"
 export CLIENT_QOS_PROFILE_THRESHOLD_POSITION="$threshold_position"
 runner_args+=(--threshold-position "$threshold_position")
 
+# Include Compose teardown/build/startup in the full-run timer, in addition to
+# the Python runner's setup and emulation phase.
+export CARBONSHIFT_EMULATION_START_EPOCH="$(python3 -c 'import time; print(time.time())')"
 compose=(docker compose --profile multi-client)
 "${compose[@]}" down
 "${compose[@]}" up -d --build --wait --wait-timeout 180 \

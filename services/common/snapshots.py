@@ -104,6 +104,7 @@ def export_emulation_snapshot(
     label: str | None = None,
     run_id: str | None = None,
     total_elapsed_seconds: float | None = None,
+    total_run_elapsed_seconds: float | None = None,
     threshold_position: float | None = None,
 ) -> dict[str, str]:
     """Capture dashboard views and persist them with labelled client summaries."""
@@ -127,6 +128,7 @@ def export_emulation_snapshot(
         solver_strategy=solver_strategy,
         configured_batch_size=configured_batch_size,
         total_elapsed_seconds=total_elapsed_seconds,
+        total_run_elapsed_seconds=total_run_elapsed_seconds,
         cumulative_executor_time_sec=cumulative_executor_time_sec,
         threshold_position=threshold_position,
         final_global_error_avg=final_global_error_avg,
@@ -277,6 +279,7 @@ def write_snapshot(
     solver_strategy: str | None = None,
     configured_batch_size: int | None = None,
     total_elapsed_seconds: float | None = None,
+    total_run_elapsed_seconds: float | None = None,
     cumulative_executor_time_sec: float | None = None,
     threshold_position: float | None = None,
     final_global_error_avg: float | None = None,
@@ -316,6 +319,15 @@ def write_snapshot(
         or total_elapsed_seconds < 0
     ):
         raise SnapshotError("total_elapsed_seconds must be a finite non-negative number when provided")
+    if total_run_elapsed_seconds is not None and (
+        isinstance(total_run_elapsed_seconds, bool)
+        or not isinstance(total_run_elapsed_seconds, (int, float))
+        or not math.isfinite(total_run_elapsed_seconds)
+        or total_run_elapsed_seconds < 0
+    ):
+        raise SnapshotError(
+            "total_run_elapsed_seconds must be a finite non-negative number when provided"
+        )
     if cumulative_executor_time_sec is not None and (
         isinstance(cumulative_executor_time_sec, bool)
         or not isinstance(cumulative_executor_time_sec, (int, float))
@@ -375,6 +387,10 @@ def write_snapshot(
         "source": source,
         "views": views,
     }
+    if total_elapsed_seconds is not None:
+        snapshot_document["total_elapsed_seconds"] = total_elapsed_seconds
+    if total_run_elapsed_seconds is not None:
+        snapshot_document["total_run_elapsed_seconds"] = total_run_elapsed_seconds
     if source_snapshot_id is not None:
         snapshot_document["source_snapshot_id"] = source_snapshot_id
     summary_document = {
@@ -392,6 +408,8 @@ def write_snapshot(
         summary_document["configured_batch_size"] = configured_batch_size
     if total_elapsed_seconds is not None:
         summary_document["total_elapsed_seconds"] = total_elapsed_seconds
+    if total_run_elapsed_seconds is not None:
+        summary_document["total_run_elapsed_seconds"] = total_run_elapsed_seconds
     if cumulative_executor_time_sec is not None:
         summary_document["cumulative_executor_time_sec"] = cumulative_executor_time_sec
     if threshold_position is not None:
