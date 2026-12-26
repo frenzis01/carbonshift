@@ -1,9 +1,12 @@
 //! Request/response DTOs for the REST API.
 
+use std::collections::{BTreeMap, HashMap};
+
 use serde::{Deserialize, Serialize};
 
 use crate::engine::qos::{CumulativeErrorPolicy, ErrorWindowPolicy, QosProfile};
 use crate::engine::types::Flavour;
+use crate::service::estimates::LearnedFlavour;
 use crate::types::CapacityTier;
 
 /// Registration body for a stable, reusable QoS profile.
@@ -18,6 +21,11 @@ pub struct RegisterQosProfilePayload {
     pub max_error_threshold: f64,
     pub error_window: ErrorWindowPolicy,
     pub cumulative_error: CumulativeErrorPolicy,
+    /// Calibration samples behind each flavour's estimates, used as their
+    /// prior weight when estimate learning is enabled. Not part of the
+    /// profile's identity.
+    #[serde(default)]
+    pub estimate_sample_counts: HashMap<String, u64>,
 }
 
 /// Body of the administrative global-capacity-tier replacement endpoint.
@@ -182,6 +190,9 @@ pub struct CallerCallbackPayload {
     pub success: bool,
     pub result: serde_json::Value,
     pub error: Option<String>,
+    /// Forecast estimate for the final committed assignment, captured before
+    /// the actual carbon correction mutates the assignment in shared state.
+    pub forecast_carbon_cost: Option<f64>,
     /// `carbon_cost` rescaled by actual/forecast carbon intensity for the
     /// scheduled slot, if the client ever reported an actual reading for it
     /// (see `handlers::advance_slot`). `None` if no actual reading is known.
@@ -206,11 +217,28 @@ pub struct StatsResponse {
     pub dispatched: usize,
     pub completed: usize,
     pub failed: usize,
+    /// Effective scheduler policy name, including aliases such as
+    /// `2f_replan`, when service state has engine configuration.
+    pub solver_strategy: Option<String>,
+    /// Configured request threshold for a full batch; actual solver input
+    /// sizes are reported separately in `solver_timing`.
+    pub configured_batch_size: Option<usize>,
+    /// Whether flavour estimates are being learned from executor results.
+    pub estimate_learning: bool,
+    /// Learned flavour estimates per profile ID; only profiles with at least
+    /// one measurement appear.
+    pub learned_estimates: Option<BTreeMap<String, Vec<LearnedFlavour>>>,
     /// Average `error` (%) across every assignment ever committed, updated
     /// in place by real outcomes when available (see `POST /v1/callback/{id}`).
     /// `null` if nothing has been scheduled yet.
     pub global_error_avg: Option<f64>,
     pub global_error_count: u64,
+    /// Distinct requests whose latest committed placement used a fallback.
+    /// `None` means no live scheduler statistics reader is attached.
+    pub fallback_assigned_count: Option<u64>,
+    /// Sum of assigned-flavour `execution_time_sec` callback measurements.
+    /// The separate Accurate baseline execution time is not included.
+    pub cumulative_executor_time_sec: Option<f64>,
     /// Cumulative scheduler solver timings for this service process. `null`
     /// for embedded/test states without an attached live scheduler.
     pub solver_timing: Option<SolverTimingResponse>,

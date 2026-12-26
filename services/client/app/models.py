@@ -16,6 +16,7 @@ class CallerCallbackPayload(BaseModel):
     success: bool
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
+    forecast_carbon_cost: Optional[float] = None
     actual_carbon_cost: Optional[float] = None
     actual_baseline_carbon_cost: Optional[float] = None
     execution_time_sec: Optional[float] = None

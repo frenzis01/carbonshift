@@ -135,6 +135,7 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
         "--seed", "10",
         "--timeout", "0",
         "--no-register",
+        "--run-id", "E10",
     ])
     monkeypatch.setattr(run_emulation_multi, "build_requests", fake_build_requests)
     monkeypatch.setattr(
@@ -147,9 +148,18 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
     monkeypatch.setattr(
         run_emulation_multi,
         "export_emulation_snapshot",
-        lambda **kwargs: exported_snapshots.append(kwargs) or {"snapshot_filename": "snapshot.json"},
+        lambda **kwargs: exported_snapshots.append(kwargs) or {
+            "summary_relative_path": "20261226/E10_summary.json",
+            "snapshot_relative_path": "20261226/E10_snapshot.json",
+        },
     )
     monkeypatch.setattr(run_emulation_multi.time, "sleep", lambda _: None)
+    monotonic_values = iter((100.0, 145.0))
+    monkeypatch.setattr(
+        run_emulation_multi.time,
+        "monotonic",
+        lambda: next(monotonic_values),
+    )
 
     run_emulation_multi.main()
 
@@ -173,3 +183,6 @@ def test_runner_submits_a_separate_task_plan_to_each_client(monkeypatch):
         "ner",
         "question_answering",
     ]
+    assert exported_snapshots[0]["run_id"] == "E10"
+    assert exported_snapshots[0]["total_elapsed_seconds"] == 45.0
+    assert exported_snapshots[0]["threshold_position"] == 0.4

@@ -12,6 +12,8 @@ from typing import Any, List, Optional
 from .datasets import load_examples
 from .timeslots import floor_to_slot
 
+MAX_DEADLINE_SLACK_SLOTS = 14
+
 
 def build_requests(
     task: str,
@@ -25,12 +27,15 @@ def build_requests(
     reference: Optional[datetime] = None,
     qos_profile_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """Builds timeslot requests for total_slots with an average of per_slot_avg
-    requests per slot using the requested distribution pattern ("flat", "sinusoidal", "random").
+    """Build timeslot requests with reproducible, per-request deadlines.
     
     `reference` is floored to a slot boundary so the plan's slots line up with
         the provider's global slots — otherwise the client cannot map "the system
         entered slot N" onto "which of my requests belong to N".
+
+    Each deadline is an inclusive random offset from its arrival slot boundary,
+    from zero through ``MAX_DEADLINE_SLACK_SLOTS``. A separate random stream
+    keeps deadline draws from changing request counts or within-slot jitter.
     """
     reference = floor_to_slot(reference or datetime.now(timezone.utc), slot_minutes)
     rng = random.Random(seed)
@@ -56,19 +61,23 @@ def build_requests(
     out = []
     ex_idx = 0
     jitter_rng = random.Random(seed ^ 0xA1B2C3D4)
+    deadline_rng = random.Random(seed ^ 0xD34D14)
 
     for slot_idx, count in enumerate(count_per_slot):
         if count <= 0:
             continue
         subslot_size = slot_minutes / count
         slot_start = reference + timedelta(minutes=slot_minutes * slot_idx)
-        deadline_at = slot_start + timedelta(minutes=slot_minutes)
 
         for subslot_index in range(count):
             ex = examples[ex_idx]
             ex_idx += 1
             jitter = jitter_rng.uniform(0, subslot_size)
             start_at = slot_start + timedelta(minutes=subslot_index * subslot_size + jitter)
+            deadline_slack_slots = deadline_rng.randint(0, MAX_DEADLINE_SLACK_SLOTS)
+            deadline_at = slot_start + timedelta(
+                minutes=slot_minutes * deadline_slack_slots
+            )
             request = {
                 "task": task,
                 "input": ex["input"],

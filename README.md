@@ -104,6 +104,8 @@ The service reads its settings from environment variables. The ones that matter 
 | `PROVIDER_EPOCH` | `2020-01-01T00:00:00+00:00` | Shared slot-0 anchor for all services. |
 | `MANUAL_CLOCK` | `0` | Freeze the clock until the provider advances it (emulation only). |
 | `CARBONSHIFT_SOLVER_STRATEGY` | `dp` | Selects a registered solver strategy; `2f_replan` selects 2F with replanning and one worker. |
+| `CARBONSHIFT_BATCH_SIZE` | `4` | New-request count that normally triggers a full scheduler batch; flushes may be smaller and replanning may enlarge solver inputs. |
+| `CARBONSHIFT_BATCH_SIZE` | `4` | Number of new requests that normally triggers a full scheduling batch; slot-close flushes may be smaller and replanning may enlarge solver inputs. |
 | `SLOT_CLOSE_DRAIN_TIMEOUT_SECS` | `120` service / `600` Compose | Maximum time CarbonShift waits for due executor callbacks before the provider can advance; Compose gives the provider a longer `PROVIDER_NOTIFY_TIMEOUT_SECONDS` (`660`). |
 | `CARBONSHIFT_API_KEY` | unset | Required as `X-API-Key` on caller routes when set. |
 | `CARBONSHIFT_EXECUTOR_TOKEN` | unset | Required as `X-Executor-Token` on `/v1/callback/*` when set. |

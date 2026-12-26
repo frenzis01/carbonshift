@@ -52,7 +52,7 @@ use std::sync::RwLock;
 use crate::config::Config;
 use crate::engine::qos::{ErrorWindowPolicy, QosProfileId};
 use crate::engine::solver::{
-    CommitReport, SolverError, SolverRegistry, SolverRuntime, SolverScope,
+    CommitReport, ProposedPlacement, SolverError, SolverRegistry, SolverRuntime, SolverScope,
 };
 use crate::engine::solver_algorithms::{DpAlgorithmConfig, register_all_solvers};
 use crate::metrics_logger::MetricsLogger;
@@ -204,6 +204,9 @@ struct SchedulerMutableState {
     last_infeasible: HashMap<QosProfileId, (i32, usize)>,
     /// Round-robin cursor prevents a busy profile from monopolizing workers.
     last_dispatched_profile: Option<QosProfileId>,
+    /// Distinct requests whose latest committed placement used a fallback.
+    /// Replans replace membership so this remains a final-assignment count.
+    fallback_assigned_request_ids: HashSet<u64>,
     stats: SchedulerStats,
     solver_runtimes: HashMap<QosProfileId, Arc<dyn SolverRuntime>>,
     /// Optional runner-specific reporting hook. The live service leaves this
@@ -212,6 +215,16 @@ struct SchedulerMutableState {
 }
 
 impl SchedulerMutableState {
+    fn record_final_fallback_assignments(&mut self, placements: &[ProposedPlacement]) {
+        for placement in placements {
+            if placement.origin.is_fallback() {
+                self.fallback_assigned_request_ids.insert(placement.req_id);
+            } else {
+                self.fallback_assigned_request_ids.remove(&placement.req_id);
+            }
+        }
+    }
+
     fn batch_started(&mut self, slot: i32) {
         let count = self.active_batch_slots.entry(slot).or_default();
         *count = count
@@ -285,6 +298,8 @@ pub struct SchedulerStatistics {
     pub min_solver_batch_size: usize,
     /// Largest successful solver input size.
     pub max_solver_batch_size: usize,
+    /// Distinct requests whose latest committed placement came from fallback.
+    pub fallback_assigned_count: u64,
     /// Workers currently solving batches.
     pub active_batch_workers: usize,
     /// Configured upper bound on parallel batch workers.
@@ -357,6 +372,7 @@ fn snapshot_statistics(
             0
         },
         max_solver_batch_size: mutable.stats.max_solver_batch_size,
+        fallback_assigned_count: mutable.fallback_assigned_request_ids.len() as u64,
         active_batch_workers: mutable.active_workers,
         max_batch_parallelism,
         peak_concurrent_workers: mutable.stats.peak_concurrent_workers,
@@ -519,6 +535,7 @@ impl BatchScheduler {
                 active_profiles: HashSet::new(),
                 last_infeasible: HashMap::new(),
                 last_dispatched_profile: None,
+                fallback_assigned_request_ids: HashSet::new(),
                 stats: SchedulerStats::default(),
                 solver_runtimes: HashMap::new(),
                 assignment_commit_observer,
@@ -1272,6 +1289,8 @@ fn batch_worker_entry(
         return BatchWorkerOutcome::Infeasible;
     };
     let profile_id = first_request.qos_profile_id();
+    // Learned estimates, if any, taken once so solving and pricing agree.
+    let learned_flavours = shared_state.flavour_override(&profile_id);
     let qos_profile = first_request.qos_profile.clone();
     if pending
         .iter()
@@ -1305,6 +1324,9 @@ fn batch_worker_entry(
         }
     };
     assignment.capacity_tiers = capacity_tiers;
+    if let Some(learned) = learned_flavours.as_deref() {
+        assignment.flavours = learned;
+    }
 
     // The solver sees one batch: the new requests followed by the replanned
     // ones. Without replanning this just borrows `pending`.
@@ -1495,6 +1517,7 @@ fn batch_worker_entry(
         g.stats.solver_total_requests += assigned_count as u64;
         g.stats.solver_total_batch_requests += solver_batch_size as u64;
         g.stats.last_solver_elapsed_ms = elapsed_ms;
+        g.record_final_fallback_assignments(&pending_proposal.proposal.placements);
         g.stats.solver_runs
     };
 

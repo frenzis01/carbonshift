@@ -277,15 +277,62 @@ def get_dashboard_data(qos_profile_id: str | None = None) -> Dict[str, Any]:
         key=str.casefold,
     )
     flavours = canonical_flavours + custom_flavours
+    flavour_estimates: Dict[str, set[tuple[float, float]]] = {
+        flavour: set() for flavour in flavours
+    }
+    for profile in profile_catalog:
+        if selected_profile_id is not None and profile.get("profile_id") != selected_profile_id:
+            continue
+        profile_flavours = profile.get("flavours", [])
+        if not isinstance(profile_flavours, list):
+            continue
+        for flavour in profile_flavours:
+            if not isinstance(flavour, dict):
+                continue
+            name = flavour.get("name")
+            duration = flavour.get("duration_sec")
+            error = flavour.get("error")
+            if (
+                isinstance(name, str)
+                and isinstance(duration, (int, float))
+                and not isinstance(duration, bool)
+                and isinstance(error, (int, float))
+                and not isinstance(error, bool)
+            ):
+                canonical_name = canonical_by_name.get(name.strip().lower(), name.strip())
+                flavour_estimates.setdefault(canonical_name, set()).add(
+                    (float(duration), float(error))
+                )
+
     by_flavour_stats: Dict[str, Dict[str, Any]] = {}
     for flv in flavours:
         flv_reqs = [r for r in completed_requests if (r.get("flavour") or "").lower() == flv.lower()]
         flv_execs = [r["execution_time_sec"] for r in flv_reqs if r.get("execution_time_sec") is not None]
         flv_base = [r["baseline_execution_time_sec"] for r in flv_reqs if r.get("baseline_execution_time_sec") is not None]
+        flv_errors = [
+            r["actual_error_pct"]
+            for r in flv_reqs
+            if isinstance(r.get("actual_error_pct"), (int, float))
+            and not isinstance(r.get("actual_error_pct"), bool)
+        ]
+        estimates = flavour_estimates.get(flv, set())
+        durations = sorted({duration for duration, _ in estimates})
+        errors = sorted({error for _, error in estimates})
         by_flavour_stats[flv] = {
             "count": len(flv_reqs),
             "avg_exec_sec": (sum(flv_execs) / len(flv_execs)) if flv_execs else None,
             "baseline_avg_sec": (sum(flv_base) / len(flv_base)) if flv_base else None,
+            "actual_error_pct_avg": (
+                sum(flv_errors) / len(flv_errors) if flv_errors else None
+            ),
+            "estimated_duration_sec": durations[0] if len(durations) == 1 else None,
+            "estimated_duration_range_sec": (
+                [durations[0], durations[-1]] if len(durations) > 1 else None
+            ),
+            "estimated_error_pct": errors[0] if len(errors) == 1 else None,
+            "estimated_error_range_pct": (
+                [errors[0], errors[-1]] if len(errors) > 1 else None
+            ),
         }
 
     # 4. Carbon Intensity Lookup Map

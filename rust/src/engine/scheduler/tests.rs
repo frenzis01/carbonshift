@@ -52,6 +52,7 @@ fn settled_watermark_waits_for_old_batches_and_never_moves_backwards() {
         active_profiles: HashSet::new(),
         last_infeasible: HashMap::new(),
         last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
         stats: SchedulerStats::default(),
         solver_runtimes: HashMap::new(),
         assignment_commit_observer: None,
@@ -72,6 +73,38 @@ fn settled_watermark_waits_for_old_batches_and_never_moves_backwards() {
     shared_state.advance_settled_through_slot(scheduler_state.settled_through_slot(5));
     shared_state.advance_settled_through_slot(1);
     assert_eq!(shared_state.get_settled_through_slot(), 4);
+}
+
+#[test]
+fn fallback_count_tracks_final_committed_placements_without_counting_replans_twice() {
+    let mut state = SchedulerMutableState {
+        active_workers: 0,
+        active_batch_slots: BTreeMap::new(),
+        active_profiles: HashSet::new(),
+        last_infeasible: HashMap::new(),
+        last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
+        stats: SchedulerStats::default(),
+        solver_runtimes: HashMap::new(),
+        assignment_commit_observer: None,
+    };
+
+    state.record_final_fallback_assignments(&[
+        ProposedPlacement::infeasibility_fallback(7, 2, "Accurate".to_owned()),
+        ProposedPlacement::greedy_fallback(8, 3, "Accurate".to_owned()),
+    ]);
+    assert_eq!(state.fallback_assigned_request_ids, HashSet::from([7, 8]));
+
+    state.record_final_fallback_assignments(&[
+        ProposedPlacement::new(7, 4, "Balanced".to_owned()),
+        ProposedPlacement::infeasibility_fallback(8, 4, "Accurate".to_owned()),
+        ProposedPlacement::infeasibility_fallback(9, 4, "Accurate".to_owned()),
+    ]);
+    assert_eq!(state.fallback_assigned_request_ids, HashSet::from([8, 9]));
+    assert_eq!(
+        snapshot_statistics(&state, 1, Instant::now()).fallback_assigned_count,
+        2
+    );
 }
 
 fn profile(
@@ -647,6 +680,7 @@ fn common_worker_reports_infeasibility_fallback_and_selected_flavour() {
         active_profiles: HashSet::new(),
         last_infeasible: HashMap::new(),
         last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
         stats: SchedulerStats::default(),
         solver_runtimes: HashMap::new(),
         assignment_commit_observer: None,
@@ -926,6 +960,7 @@ fn timeout_flush_can_claim_an_aged_partial_profile_while_another_full_profile_is
         active_profiles: HashSet::from([full_profile.profile_id.clone()]),
         last_infeasible: HashMap::new(),
         last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
         stats: SchedulerStats::default(),
         solver_runtimes: HashMap::new(),
         assignment_commit_observer: None,
@@ -1081,6 +1116,7 @@ fn run_two_batches_with_2f(replan: bool) -> (i32, i32) {
         active_profiles: HashSet::new(),
         last_infeasible: HashMap::new(),
         last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
         stats: SchedulerStats::default(),
         solver_runtimes: HashMap::new(),
         assignment_commit_observer: None,
@@ -1193,6 +1229,7 @@ fn schedule_with_observed_intensity(observed_slot_zero: Option<f64>) -> (i32, f6
         active_profiles: HashSet::new(),
         last_infeasible: HashMap::new(),
         last_dispatched_profile: None,
+        fallback_assigned_request_ids: HashSet::new(),
         stats: SchedulerStats::default(),
         solver_runtimes: HashMap::new(),
         assignment_commit_observer: None,

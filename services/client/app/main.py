@@ -227,7 +227,8 @@ def callback(body: CallerCallbackPayload) -> dict[str, str]:
     logger.info("received callback for request_id=%s, success=%s", body.request_id, body.success)
     found = tracker.on_callback(str(body.request_id), body.success, body.result, body.error,
                                  body.actual_carbon_cost, body.actual_baseline_carbon_cost,
-                                 body.execution_time_sec, body.baseline_execution_time_sec)
+                                 body.execution_time_sec, body.baseline_execution_time_sec,
+                                 body.forecast_carbon_cost)
     if not found:
         logger.warning("callback for unknown/untracked request_id=%s", body.request_id)
     return {"status": "ok"}
@@ -270,6 +271,11 @@ def _scheduler_snapshot() -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "global_error_avg": None,
         "global_error_count": None,
+        "solver_strategy": None,
+        "configured_batch_size": None,
+        "cumulative_executor_time_sec": None,
+        "estimate_learning": None,
+        "learned_estimates": None,
         "solver_timing": None,
         "profiles": {},
     }
@@ -278,6 +284,14 @@ def _scheduler_snapshot() -> dict[str, Any]:
         global_error_avg = stats.get("global_error_avg")
         snapshot["global_error_avg"] = round(global_error_avg, 2) if global_error_avg is not None else None
         snapshot["global_error_count"] = stats.get("global_error_count")
+        snapshot["fallback_assigned_count"] = stats.get("fallback_assigned_count")
+        snapshot["solver_strategy"] = stats.get("solver_strategy")
+        snapshot["configured_batch_size"] = stats.get("configured_batch_size")
+        snapshot["cumulative_executor_time_sec"] = stats.get(
+            "cumulative_executor_time_sec"
+        )
+        snapshot["estimate_learning"] = stats.get("estimate_learning")
+        snapshot["learned_estimates"] = stats.get("learned_estimates")
         snapshot["solver_timing"] = stats.get("solver_timing")
     except CarbonshiftError:
         logger.warning("failed to fetch carbonshift /v1/stats for metrics/summary", exc_info=True)
@@ -298,6 +312,7 @@ def _scheduler_snapshot() -> dict[str, Any]:
             profile = get_qos_profile(profile_id)
             snapshot["profiles"][profile_id] = {
                 "task_kind": profile["task_kind"],
+                "flavours": profile["flavours"],
                 "error_semantics": profile["error_semantics"],
                 "max_error_threshold": profile["max_error_threshold"],
                 "error_window": profile["error_window"],

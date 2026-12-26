@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -101,16 +102,168 @@ def export_emulation_snapshot(
     visualizer_url: str,
     clients: list[dict[str, Any]],
     label: str | None = None,
+    run_id: str | None = None,
+    total_elapsed_seconds: float | None = None,
+    threshold_position: float | None = None,
 ) -> dict[str, str]:
     """Capture dashboard views and persist them with labelled client summaries."""
     views = fetch_dashboard_views(visualizer_url)
+    solver_strategy, configured_batch_size = _scheduler_configuration_from_clients(clients)
+    (
+        final_global_error_avg,
+        final_error_count,
+        fallback_assigned_count,
+        cumulative_executor_time_sec,
+    ) = (
+        _final_scheduler_metrics_from_clients(clients)
+    )
     return write_snapshot(
         snapshots_dir=snapshots_dir,
         views=views,
         clients=clients,
         label=label,
         source="emulation",
+        run_id=run_id,
+        solver_strategy=solver_strategy,
+        configured_batch_size=configured_batch_size,
+        total_elapsed_seconds=total_elapsed_seconds,
+        cumulative_executor_time_sec=cumulative_executor_time_sec,
+        threshold_position=threshold_position,
+        final_global_error_avg=final_global_error_avg,
+        final_error_count=final_error_count,
+        final_profile_errors=_final_profile_errors(views),
+        final_flavour_counts=_final_flavour_counts(views),
+        fallback_assigned_count=fallback_assigned_count,
+        estimate_learning=_estimate_learning_from_clients(clients),
     )
+
+
+def _estimate_learning_from_clients(clients: list[dict[str, Any]]) -> bool | None:
+    """Whether the shared scheduler reports that it was learning estimates."""
+    for client in clients:
+        summary = client.get("summary")
+        scheduler = summary.get("scheduler") if isinstance(summary, dict) else None
+        if isinstance(scheduler, dict) and isinstance(scheduler.get("estimate_learning"), bool):
+            return scheduler["estimate_learning"]
+    return None
+
+
+def _scheduler_configuration_from_clients(
+    clients: list[dict[str, Any]],
+) -> tuple[str | None, int | None]:
+    """Extract one consistent scheduler configuration from client summaries."""
+    strategies: set[str] = set()
+    batch_sizes: set[int] = set()
+    for client in clients:
+        summary = client.get("summary")
+        scheduler = summary.get("scheduler") if isinstance(summary, dict) else None
+        if not isinstance(scheduler, dict):
+            continue
+        strategy = scheduler.get("solver_strategy")
+        batch_size = scheduler.get("configured_batch_size")
+        if isinstance(strategy, str) and strategy:
+            strategies.add(strategy)
+        if isinstance(batch_size, int) and not isinstance(batch_size, bool):
+            batch_sizes.add(batch_size)
+    if len(strategies) > 1 or len(batch_sizes) > 1:
+        raise SnapshotError(
+            "client summaries disagree on the active solver strategy or configured batch size"
+        )
+    return (
+        next(iter(strategies)) if strategies else None,
+        next(iter(batch_sizes)) if batch_sizes else None,
+    )
+
+
+def _final_scheduler_metrics_from_clients(
+    clients: list[dict[str, Any]],
+) -> tuple[float | None, int | None, int | None, float | None]:
+    """Read final fleet metrics from the latest shared scheduler snapshot."""
+    candidates = []
+    for client in clients:
+        summary = client.get("summary")
+        if not isinstance(summary, dict):
+            continue
+        scheduler = summary.get("scheduler")
+        if isinstance(scheduler, dict):
+            candidates.append((str(summary.get("generated_at", "")), scheduler))
+    if not candidates:
+        return None, None, None, None
+
+    scheduler = max(candidates, key=lambda item: item[0])[1]
+    error_avg = scheduler.get("global_error_avg")
+    error_count = scheduler.get("global_error_count")
+    fallback_count = scheduler.get("fallback_assigned_count")
+    executor_time = scheduler.get("cumulative_executor_time_sec")
+    if executor_time is not None and (
+        isinstance(executor_time, bool)
+        or not isinstance(executor_time, (int, float))
+        or not math.isfinite(executor_time)
+        or executor_time < 0
+    ):
+        raise SnapshotError(
+            "scheduler cumulative_executor_time_sec must be finite and non-negative"
+        )
+    return (
+        error_avg if isinstance(error_avg, (int, float)) and not isinstance(error_avg, bool) else None,
+        error_count if isinstance(error_count, int) and not isinstance(error_count, bool) else None,
+        fallback_count
+        if isinstance(fallback_count, int) and not isinstance(fallback_count, bool)
+        else None,
+        float(executor_time) if executor_time is not None else None,
+    )
+
+
+def _final_profile_errors(views: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Capture final registered error and threshold for every profile view."""
+    profile_catalog = views["all"].get("profile_catalog", [])
+    task_kinds = {
+        profile["profile_id"]: profile.get("task_kind")
+        for profile in profile_catalog
+        if isinstance(profile, dict) and isinstance(profile.get("profile_id"), str)
+    }
+    errors: dict[str, dict[str, Any]] = {}
+    for profile_id, view in views["by_profile"].items():
+        indicators = view.get("indicators")
+        if not isinstance(indicators, dict):
+            raise SnapshotError(f"dashboard profile {profile_id!r} has no indicators object")
+        errors[profile_id] = {
+            "task_kind": task_kinds.get(profile_id),
+            "error_avg": indicators.get("profile_error_avg"),
+            "max_error_threshold": indicators.get("max_error_threshold"),
+        }
+    return errors
+
+
+def _final_flavour_counts(views: dict[str, Any]) -> dict[str, int]:
+    """Sum final assignment-chart counts across slots and all QoS profiles."""
+    plot = views["all"].get("assignment_plot")
+    if not isinstance(plot, dict):
+        raise SnapshotError("dashboard all-profile view has no assignment plot")
+    flavours = plot.get("flavours")
+    counts_by_slot = plot.get("flavour_counts")
+    if (
+        not isinstance(flavours, list)
+        or not all(isinstance(flavour, str) and flavour for flavour in flavours)
+        or not isinstance(counts_by_slot, list)
+        or len(flavours) != len(counts_by_slot)
+    ):
+        raise SnapshotError("dashboard assignment plot has invalid flavour counts")
+
+    counts: dict[str, int] = {}
+    for flavour, slot_counts in zip(flavours, counts_by_slot):
+        if (
+            not isinstance(slot_counts, list)
+            or any(
+                not isinstance(count, int)
+                or isinstance(count, bool)
+                or count < 0
+                for count in slot_counts
+            )
+        ):
+            raise SnapshotError(f"dashboard counts for flavour {flavour!r} are invalid")
+        counts[flavour] = counts.get(flavour, 0) + sum(slot_counts)
+    return counts
 
 
 def write_snapshot(
@@ -120,6 +273,18 @@ def write_snapshot(
     label: str | None = None,
     source: str = "visualizer",
     source_snapshot_id: str | None = None,
+    run_id: str | None = None,
+    solver_strategy: str | None = None,
+    configured_batch_size: int | None = None,
+    total_elapsed_seconds: float | None = None,
+    cumulative_executor_time_sec: float | None = None,
+    threshold_position: float | None = None,
+    final_global_error_avg: float | None = None,
+    final_error_count: int | None = None,
+    final_profile_errors: dict[str, dict[str, Any]] | None = None,
+    final_flavour_counts: dict[str, int] | None = None,
+    fallback_assigned_count: int | None = None,
+    estimate_learning: bool | None = None,
 ) -> dict[str, str]:
     """Atomically publish a labelled pair with Rome-local paths and UTC metadata.
 
@@ -132,6 +297,64 @@ def write_snapshot(
         raise SnapshotError("snapshot client summaries must be a list of JSON objects")
     if source_snapshot_id is not None and not _SNAPSHOT_ID_PATTERN.fullmatch(source_snapshot_id):
         raise SnapshotError("source_snapshot_id must be a 6- or 32-character lowercase hexadecimal ID")
+    if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
+        raise SnapshotError("run_id must be a non-empty string when provided")
+    if solver_strategy is not None and (
+        not isinstance(solver_strategy, str) or not solver_strategy.strip()
+    ):
+        raise SnapshotError("solver_strategy must be a non-empty string when provided")
+    if configured_batch_size is not None and (
+        not isinstance(configured_batch_size, int)
+        or isinstance(configured_batch_size, bool)
+        or configured_batch_size < 1
+    ):
+        raise SnapshotError("configured_batch_size must be a positive integer when provided")
+    if total_elapsed_seconds is not None and (
+        isinstance(total_elapsed_seconds, bool)
+        or not isinstance(total_elapsed_seconds, (int, float))
+        or not math.isfinite(total_elapsed_seconds)
+        or total_elapsed_seconds < 0
+    ):
+        raise SnapshotError("total_elapsed_seconds must be a finite non-negative number when provided")
+    if cumulative_executor_time_sec is not None and (
+        isinstance(cumulative_executor_time_sec, bool)
+        or not isinstance(cumulative_executor_time_sec, (int, float))
+        or not math.isfinite(cumulative_executor_time_sec)
+        or cumulative_executor_time_sec < 0
+    ):
+        raise SnapshotError(
+            "cumulative_executor_time_sec must be finite and non-negative when provided"
+        )
+    if threshold_position is not None and (
+        isinstance(threshold_position, bool)
+        or not isinstance(threshold_position, (int, float))
+        or not math.isfinite(threshold_position)
+        or not 0.0 <= threshold_position <= 1.0
+    ):
+        raise SnapshotError("threshold_position must be between 0 and 1 when provided")
+    if final_global_error_avg is not None and (
+        isinstance(final_global_error_avg, bool)
+        or not isinstance(final_global_error_avg, (int, float))
+        or not math.isfinite(final_global_error_avg)
+    ):
+        raise SnapshotError("final_global_error_avg must be finite when provided")
+    for field_name, count in (
+        ("final_error_count", final_error_count),
+        ("fallback_assigned_count", fallback_assigned_count),
+    ):
+        if count is not None and (
+            not isinstance(count, int) or isinstance(count, bool) or count < 0
+        ):
+            raise SnapshotError(f"{field_name} must be a non-negative integer when provided")
+    if final_flavour_counts is not None and any(
+        not isinstance(flavour, str)
+        or not flavour
+        or not isinstance(count, int)
+        or isinstance(count, bool)
+        or count < 0
+        for flavour, count in final_flavour_counts.items()
+    ):
+        raise SnapshotError("final_flavour_counts must map flavour names to non-negative integers")
 
     captured_at = datetime.now(timezone.utc)
     captured_at_text = captured_at.isoformat(timespec="microseconds").replace("+00:00", "Z")
@@ -142,6 +365,7 @@ def write_snapshot(
     stem = f"{safe_label}_{local_captured_at.strftime('%H%M_%S')}_{snapshot_id}"
     snapshot_path = date_directory / f"{stem}_snapshot.json"
     summary_path = date_directory / f"{stem}_summary.json"
+    output_owner = _snapshot_output_owner()
 
     snapshot_document: dict[str, Any] = {
         "format_version": SNAPSHOT_FORMAT_VERSION,
@@ -160,13 +384,43 @@ def write_snapshot(
         "source": source,
         "clients": clients,
     }
+    if run_id is not None:
+        summary_document["run_id"] = run_id.strip()
+    if solver_strategy is not None:
+        summary_document["solver_strategy"] = solver_strategy.strip()
+    if configured_batch_size is not None:
+        summary_document["configured_batch_size"] = configured_batch_size
+    if total_elapsed_seconds is not None:
+        summary_document["total_elapsed_seconds"] = total_elapsed_seconds
+    if cumulative_executor_time_sec is not None:
+        summary_document["cumulative_executor_time_sec"] = cumulative_executor_time_sec
+    if threshold_position is not None:
+        summary_document["threshold_position"] = threshold_position
+    if final_global_error_avg is not None:
+        summary_document["final_global_error_avg"] = final_global_error_avg
+    if final_error_count is not None:
+        summary_document["final_error_count"] = final_error_count
+    if final_profile_errors is not None:
+        summary_document["final_profile_errors"] = final_profile_errors
+    if final_flavour_counts is not None:
+        summary_document["final_flavour_counts"] = final_flavour_counts
+    if fallback_assigned_count is not None:
+        summary_document["fallback_assigned_count"] = fallback_assigned_count
+    if estimate_learning is not None:
+        summary_document["estimate_learning"] = estimate_learning
 
     date_directory.mkdir(parents=True, exist_ok=True)
+    if output_owner is not None:
+        _set_snapshot_owner(date_directory, output_owner, 0o755)
     temporary_files: list[Path] = []
     try:
-        summary_temporary = _write_temporary_json(summary_path, summary_document)
+        summary_temporary = _write_temporary_json(
+            summary_path, summary_document, output_owner
+        )
         temporary_files.append(summary_temporary)
-        snapshot_temporary = _write_temporary_json(snapshot_path, snapshot_document)
+        snapshot_temporary = _write_temporary_json(
+            snapshot_path, snapshot_document, output_owner
+        )
         temporary_files.append(snapshot_temporary)
         os.replace(summary_temporary, summary_path)
         temporary_files.remove(summary_temporary)
@@ -183,6 +437,8 @@ def write_snapshot(
         "source": source,
         "snapshot_filename": snapshot_path.name,
         "summary_filename": summary_path.name,
+        "snapshot_relative_path": f"{date_directory.name}/{snapshot_path.name}",
+        "summary_relative_path": f"{date_directory.name}/{summary_path.name}",
     }
 
 
@@ -242,7 +498,42 @@ def _summary_path(snapshot_path: Path) -> Path:
     return snapshot_path.with_name(snapshot_path.name.removesuffix("_snapshot.json") + "_summary.json")
 
 
-def _write_temporary_json(target: Path, payload: dict[str, Any]) -> Path:
+def _snapshot_output_owner() -> tuple[int, int] | None:
+    """Return the host UID/GID requested by the emulation runner, if any."""
+    raw_uid = os.environ.get("SNAPSHOT_OWNER_UID") or None
+    raw_gid = os.environ.get("SNAPSHOT_OWNER_GID") or None
+    if raw_uid is None and raw_gid is None:
+        return None
+    if raw_uid is None or raw_gid is None:
+        raise SnapshotError("SNAPSHOT_OWNER_UID and SNAPSHOT_OWNER_GID must be set together")
+    try:
+        uid, gid = int(raw_uid), int(raw_gid)
+    except ValueError as exc:
+        raise SnapshotError("snapshot owner UID and GID must be non-negative integers") from exc
+    if uid < 0 or gid < 0:
+        raise SnapshotError("snapshot owner UID and GID must be non-negative integers")
+    return uid, gid
+
+
+def _set_snapshot_owner(path: Path, owner: tuple[int, int], mode: int) -> None:
+    """Give the host user ownership of a snapshot output directory or file."""
+    uid, gid = owner
+    if os.geteuid() == 0:
+        os.chown(path, uid, gid)
+    else:
+        metadata = path.stat()
+        if (metadata.st_uid, metadata.st_gid) != owner:
+            raise SnapshotError(
+                f"cannot assign snapshot output ownership {uid}:{gid} to {path}"
+            )
+    os.chmod(path, mode)
+
+
+def _write_temporary_json(
+    target: Path,
+    payload: dict[str, Any],
+    owner: tuple[int, int] | None = None,
+) -> Path:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{target.name}.",
         suffix=".tmp",
@@ -256,7 +547,18 @@ def _write_temporary_json(target: Path, payload: dict[str, Any]) -> Path:
             temporary_file.write("\n")
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
-            os.fchmod(temporary_file.fileno(), 0o666)
+            if owner is not None:
+                if os.geteuid() == 0:
+                    os.fchown(temporary_file.fileno(), *owner)
+                else:
+                    metadata = os.fstat(temporary_file.fileno())
+                    if (metadata.st_uid, metadata.st_gid) != owner:
+                        raise SnapshotError(
+                            f"cannot assign snapshot output ownership {owner[0]}:{owner[1]}"
+                        )
+                os.fchmod(temporary_file.fileno(), 0o664)
+            else:
+                os.fchmod(temporary_file.fileno(), 0o666)
             os.fsync(temporary_file.fileno())
         completed = True
     finally:

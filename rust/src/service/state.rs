@@ -17,6 +17,7 @@ use crate::engine::shared_state::SharedState;
 use crate::engine::types::Flavour;
 use crate::metrics_logger::MetricsLogger;
 use crate::service::archive::RequestArchive;
+use crate::service::estimates::EstimateLearner;
 use crate::service::models::RequestStatus;
 use chrono::{SecondsFormat, Utc};
 
@@ -204,6 +205,11 @@ pub struct ServiceConfig {
 /// The subset of scheduler configuration needed by the HTTP service.
 #[derive(Clone)]
 pub struct ServiceSchedulerConfig {
+    /// Effective strategy name, preserving `2f_replan` as a reportable policy.
+    pub solver_strategy: String,
+    /// Configured number of new requests that normally triggers a full batch.
+    /// Actual solver inputs can be larger after replanning or smaller on flush.
+    pub configured_batch_size: usize,
     /// Number of slots in the scheduler's finite planning horizon.
     pub total_slots: i32,
     /// Effective wall-clock duration of one slot after speed scaling.
@@ -344,6 +350,12 @@ impl QosProfileRegistry {
 impl ServiceSchedulerConfig {
     fn from_config(cfg: &Config) -> Self {
         Self {
+            solver_strategy: if cfg.solver.replan_future_assignments {
+                "2f_replan".to_owned()
+            } else {
+                cfg.solver.solver_strategy.clone()
+            },
+            configured_batch_size: cfg.solver.batch_size,
             total_slots: cfg.total_slots,
             effective_slot_duration_secs: cfg.effective_slot_duration_secs(),
             manual_clock: cfg.simulation.manual_clock,
@@ -363,9 +375,14 @@ impl ServiceSchedulerConfig {
 pub struct AppState {
     pub shared_state: SharedState,
     pub scheduler: ServiceSchedulerConfig,
+    /// Sum of executor-reported assigned-flavour `execution_time_sec` values
+    /// for callbacks received during this service process.
+    pub cumulative_executor_time_sec: Arc<Mutex<f64>>,
     /// Live engine statistics for service responses; absent only in embedded
     /// or test states that were constructed without a running scheduler.
     pub scheduler_statistics: Option<SchedulerStatisticsReader>,
+    /// Present only when flavour estimates are learned from executor results.
+    pub estimate_learner: Option<Arc<EstimateLearner>>,
     pub qos_profiles: QosProfileRegistry,
     /// Optional sink for immutable profile definitions received by the service.
     pub profile_metrics_logger: Option<Arc<MetricsLogger>>,
@@ -513,7 +530,9 @@ impl AppState {
             slot_epoch_start_utc: Arc::new(Mutex::new(slot_epoch_start_utc)),
             shared_state,
             scheduler: ServiceSchedulerConfig::from_config(&cfg),
+            cumulative_executor_time_sec: Arc::new(Mutex::new(0.0)),
             scheduler_statistics: None,
+            estimate_learner: None,
             qos_profiles,
             profile_metrics_logger,
             request_archive,
@@ -533,6 +552,12 @@ impl AppState {
     /// state so `/v1/stats` can report solve timings without owning its thread.
     pub fn set_scheduler_statistics(&mut self, statistics: SchedulerStatisticsReader) {
         self.scheduler_statistics = Some(statistics);
+    }
+
+    /// Start learning flavour estimates. Call before serving profile
+    /// registrations, which carry the prior sample counts.
+    pub fn enable_estimate_learning(&mut self) {
+        self.estimate_learner = Some(Arc::new(EstimateLearner::default()));
     }
 
     pub(crate) fn notify_archive_sweep(&self) {
@@ -645,6 +670,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.total_slots = 37;
         cfg.slot_duration_seconds = 120.0;
+        cfg.solver.batch_size = 9;
+        cfg.solver.solver_strategy = "2f".to_owned();
+        cfg.solver.replan_future_assignments = true;
         cfg.simulation.slot_speed_scale = 0.25;
         cfg.simulation.manual_clock = true;
         cfg.flavours = vec![Flavour {
@@ -669,6 +697,8 @@ mod tests {
 
         let service = ServiceSchedulerConfig::from_config(&cfg);
 
+        assert_eq!(service.solver_strategy, "2f_replan");
+        assert_eq!(service.configured_batch_size, 9);
         assert_eq!(service.total_slots, 37);
         assert_eq!(service.effective_slot_duration_secs, 30.0);
         assert!(service.manual_clock);

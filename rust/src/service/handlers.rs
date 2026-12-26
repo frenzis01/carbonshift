@@ -228,6 +228,7 @@ pub async fn register_qos_profile(
     // retry is idempotent, while a caller must choose a new ID to change policy.
     match state.qos_profiles.register(profile.clone()) {
         Ok(ProfileRegistration::Created) => {
+            set_prior_samples(&state, &profile, body.estimate_sample_counts);
             state.shared_state.register_profile_error_window(
                 profile.profile_id.clone(),
                 profile.error_window.clone(),
@@ -237,13 +238,55 @@ pub async fn register_qos_profile(
             }
             Ok(StatusCode::NO_CONTENT)
         }
-        Ok(ProfileRegistration::AlreadyRegistered) => Ok(StatusCode::NO_CONTENT),
+        Ok(ProfileRegistration::AlreadyRegistered) => {
+            set_prior_samples(&state, &profile, body.estimate_sample_counts);
+            Ok(StatusCode::NO_CONTENT)
+        }
         Err(ProfileRegistryError::Invalid(error)) => Err(api_error(StatusCode::BAD_REQUEST, error)),
         Err(ProfileRegistryError::Conflict(profile_id)) => Err(api_error(
             StatusCode::CONFLICT,
             format!("profile_id {profile_id} is already registered with different settings"),
         )),
     }
+}
+
+/// Forward the calibration sample counts of a registration to the learner.
+fn set_prior_samples(state: &AppState, profile: &QosProfile, samples: HashMap<String, u64>) {
+    if let Some(learner) = &state.estimate_learner
+        && !samples.is_empty()
+    {
+        learner.set_prior_samples(profile.profile_id.clone(), samples);
+    }
+}
+
+/// Feed one successful execution into the learner and plan later batches of
+/// its profile with the updated estimates. A no-op unless learning is enabled.
+fn learn_from_execution(
+    state: &AppState,
+    request_id: u64,
+    duration_sec: Option<f64>,
+    error: Option<f64>,
+    baseline_duration_sec: Option<f64>,
+) {
+    let Some(learner) = &state.estimate_learner else {
+        return;
+    };
+    let Some(assignment) = state.shared_state.get_assignment(request_id) else {
+        return;
+    };
+    let Some(profile) = state.qos_profiles.get(&assignment.qos_profile_id) else {
+        return;
+    };
+    let flavours = learner.observe(
+        &profile,
+        &assignment.flavour_name,
+        duration_sec,
+        error,
+        baseline_duration_sec,
+    );
+    state
+        .shared_state
+        .set_flavour_override(profile.profile_id, flavours);
 }
 
 /// List profiles that have assignments. Add `?include_inactive=true` to also
@@ -617,7 +660,7 @@ fn deadline_slot_from_slack(
     slot_duration_secs: f64,
     total_slots: i32,
 ) -> i32 {
-    let slots_ahead = ((deadline_seconds / slot_duration_secs).ceil() as i32).max(1);
+    let slots_ahead = ((deadline_seconds / slot_duration_secs).ceil() as i32).max(0);
     arrival_slot
         .saturating_add(slots_ahead)
         .min(total_slots - 1)
@@ -1143,9 +1186,17 @@ pub async fn stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
     let g = state.shared_state.get_global_error_stats();
     stats.global_error_count = g.count;
     stats.global_error_avg = if g.count > 0 { Some(g.avg) } else { None };
-    stats.solver_timing = state.scheduler_statistics.as_ref().map(|reader| {
+    stats.solver_strategy = Some(state.scheduler.solver_strategy.clone());
+    stats.configured_batch_size = Some(state.scheduler.configured_batch_size);
+    stats.cumulative_executor_time_sec = Some(*state.cumulative_executor_time_sec.lock().unwrap());
+    if let Some(learner) = &state.estimate_learner {
+        stats.estimate_learning = true;
+        stats.learned_estimates = Some(learner.snapshot());
+    }
+    if let Some(reader) = state.scheduler_statistics.as_ref() {
         let timing = reader.snapshot();
-        SolverTimingResponse {
+        stats.fallback_assigned_count = Some(timing.fallback_assigned_count);
+        stats.solver_timing = Some(SolverTimingResponse {
             solver_runs: timing.solver_runs,
             cumulative_solver_time_ms: timing.total_solver_time_ms,
             avg_solver_ms_per_batch: timing.avg_solver_ms_per_batch,
@@ -1153,8 +1204,8 @@ pub async fn stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
             average_batch_size: timing.avg_solver_batch_size,
             min_batch_size: timing.min_solver_batch_size,
             max_batch_size: timing.max_solver_batch_size,
-        }
-    });
+        });
+    }
     Ok(Json(stats))
 }
 
@@ -1848,7 +1899,10 @@ fn admit_request(
     let profile_id = profile.profile_id.clone();
     // Freeze the no-shifting counterfactual before enqueueing. A rejected
     // late request must not affect baseline capacity accounting.
-    let task_flavours = profile.flavours.clone();
+    let task_flavours = state
+        .shared_state
+        .flavour_override(&profile_id)
+        .map_or_else(|| profile.flavours.clone(), |learned| learned.to_vec());
     let (baseline_carbon_cost, baseline_duration) =
         compute_baseline_carbon_cost(state, arrival_slot, &task_flavours);
     if !executor_payload
@@ -2086,15 +2140,18 @@ async fn read_archived_requests(state: &AppState) -> Result<Vec<ArchivedRequest>
 /// executions (this endpoint is never hit by offline simulation, which has
 /// no executor to call back).
 ///
-/// Also corrects `carbon_cost`/`baseline_carbon_cost` with the *actual*
-/// carbon intensity for their slots (if reported via `advance_slot` or
-/// `set_carbon_intensity`) AND the *actual* execution time measured by the
-/// executor (`execution_time_sec` and `baseline_execution_time_sec`).
-/// For `carbon_cost`, slot is `assignment.scheduled_slot` and duration is
-/// `assignment.flavour_duration`. For `baseline_carbon_cost`, slot is
-/// `t.arrival_slot` (the slot where baseline would execute immediately) and
-/// duration is `t.baseline_duration`. Both corrected values are forwarded
-/// to the caller so it can see the real cost, not just the forecast estimates.
+/// Also reports the *actual* cost of the assignment and of its baseline, using
+/// the *actual* carbon intensity for their slots (if reported via
+/// `advance_slot` or `set_carbon_intensity`) AND the *actual* execution time
+/// measured by the executor (`execution_time_sec` and
+/// `baseline_execution_time_sec`).
+/// The assignment's `carbon_cost` is overwritten; its slot is
+/// `assignment.scheduled_slot` and its duration `assignment.flavour_duration`.
+/// The actual baseline goes to `actual_baseline_carbon_cost` and leaves the
+/// forecast `baseline_carbon_cost` untouched; its slot is `t.arrival_slot` (the
+/// slot where baseline would execute immediately) and its duration
+/// `t.baseline_duration`. Both actual values are forwarded to the caller so it
+/// can see the real cost, not just the forecast estimates.
 pub async fn executor_callback(
     State(state): State<AppState>,
     Path(request_id): Path<u64>,
@@ -2139,6 +2196,17 @@ pub async fn executor_callback(
         .result
         .get("execution_time_sec")
         .and_then(|v| v.as_f64());
+    if let Some(execution_time_sec) = actual_execution_time_sec {
+        if execution_time_sec.is_finite() && execution_time_sec >= 0.0 {
+            *state.cumulative_executor_time_sec.lock().unwrap() += execution_time_sec;
+        } else {
+            tracing::warn!(
+                request_id,
+                execution_time_sec,
+                "ignoring invalid executor execution time"
+            );
+        }
+    }
     let baseline_execution_time_sec = body
         .result
         .get("baseline_execution_time_sec")
@@ -2167,8 +2235,10 @@ pub async fn executor_callback(
     // Reprice the committed estimate with whichever actual factors are known.
     // A missing carbon-intensity or runtime measurement contributes a ratio of
     // one, preserving that part of the original estimate.
+    let mut forecast_carbon_cost = None;
     let mut actual_carbon_cost = None;
     if let Some(assignment) = state.shared_state.get_assignment(request_id) {
+        forecast_carbon_cost = Some(assignment.carbon_cost);
         let ci_ratio = state.carbon_intensity_ratio(assignment.scheduled_slot);
         let time_ratio = match (actual_execution_time_sec, assignment.flavour_duration) {
             (Some(t_exec), dur) if dur > 0.0 => Some(t_exec / dur),
@@ -2181,6 +2251,20 @@ pub async fn executor_callback(
                 .shared_state
                 .correct_assignment_carbon_cost(request_id, cost);
         }
+    }
+
+    // Learning only reads the assignment's flavour and profile, which the cost
+    // and error corrections above leave unchanged.
+    if body.success {
+        learn_from_execution(
+            &state,
+            request_id,
+            actual_execution_time_sec,
+            body.result
+                .get("actual_error_pct")
+                .and_then(|value| value.as_f64()),
+            baseline_execution_time_sec,
+        );
     }
 
     // Update lifecycle status and the stable arrival-slot baseline together;
@@ -2213,8 +2297,9 @@ pub async fn executor_callback(
         };
 
         let actual_baseline = if ci_ratio.is_some() || time_ratio.is_some() {
+            // Stored apart from the forecast baseline, which must stay
+            // comparable with the forecast assignment cost.
             let cost = t.baseline_carbon_cost * ci_ratio.unwrap_or(1.0) * time_ratio.unwrap_or(1.0);
-            t.baseline_carbon_cost = cost;
             t.actual_baseline_carbon_cost = Some(cost);
             Some(cost)
         } else {
@@ -2236,6 +2321,7 @@ pub async fn executor_callback(
             success: body.success,
             result: body.result,
             error: body.error,
+            forecast_carbon_cost,
             actual_carbon_cost,
             actual_baseline_carbon_cost,
             execution_time_sec: actual_execution_time_sec,
@@ -2288,7 +2374,7 @@ mod tests {
         for (arrival, slack, slot_secs, horizon, expected) in [
             (11, 60.0, 10.0, 100, 17),
             (10, 60.0, 10.0, 100, 16),
-            (11, 0.0, 10.0, 100, 12),  // minimum of one slot
+            (11, 0.0, 10.0, 100, 11),  // same-slot deadline
             (11, 61.0, 10.0, 100, 18), // rounds up
             (95, 60.0, 10.0, 100, 99), // clamped to the horizon
         ] {

@@ -37,6 +37,7 @@ from common.snapshots import (  # noqa: E402
     default_snapshot_directory,
     export_emulation_snapshot,
 )
+from emulation_report import print_emulation_report  # noqa: E402
 from app.carbonshift_client import (  # noqa: E402
     CarbonshiftError,
     force_set_global_capacity_tiers,
@@ -149,7 +150,7 @@ def main() -> None:
     parser.add_argument("--profile-version", default=settings.qos_profile_version,
                          help="Version suffix for the auto-generated calibrated profile ID.")
     parser.add_argument("--threshold-position", type=float, default=settings.qos_profile_threshold_position,
-                         help="0-1 fraction between the task's min and max calibrated error (default: 0.75).")
+                         help="0-1 fraction between the task's min and max calibrated error (default: 0.4).")
     parser.add_argument("--no-register", action="store_true",
                          help="Do not register a profile; omit --qos-profile-id to use the task-kind default.")
     parser.add_argument(
@@ -176,6 +177,11 @@ def main() -> None:
         help="Persistent snapshot directory (default: SNAPSHOTS_DIR or ./snapshots).",
     )
     parser.add_argument("--snapshot-label", default=None, help="Optional human-readable snapshot name.")
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Optional identifier stored in the summary JSON to group repeated runs.",
+    )
     parser.add_argument(
         "--no-snapshot",
         action="store_true",
@@ -253,10 +259,14 @@ def main() -> None:
     print("Plan registered:", json.dumps(resp.json(), indent=2))
 
     total_expected = len(plan)
-    print(f"\nDriving emulation: {args.slots} slots, {total_expected} requests total...")
-
-    # time counter for measuring how long the emulation takes
-    start_emulation = time.time()
+    # Start immediately before the run-start marker. Plan/profile setup and
+    # container startup happen earlier; inference and lazy model loading after
+    # this point are included.
+    start_emulation = time.monotonic()
+    print(
+        f"\nDriving emulation: {args.slots} slots, {total_expected} requests total...",
+        flush=True,
+    )
 
     # First advance on provider triggers announce(slot 0) + rollover(slot 1).
     # Subsequent advances trigger rollover(slot 2, 3, ...).
@@ -306,11 +316,9 @@ def main() -> None:
     else:
         print(f"\nWarning: timed out after {args.timeout}s waiting for emulation to finish.")
     
-    end_emulation = time.time()
-    print(f"Total emulation time: {end_emulation - start_emulation:.2f}s")
+    total_elapsed_seconds = time.monotonic() - start_emulation
 
-    # Fetch and display final summary
-    print("\n=== Final Metrics Summary ===")
+    # Fetch the metrics for the concise report and snapshot export.
     summary_record: dict[str, Any] = {
         "label": "_1",
         "task": args.task,
@@ -321,25 +329,28 @@ def main() -> None:
         summary_resp = requests.get(f"{args.client_url}/metrics/summary", timeout=10)
         if summary_resp.status_code == 200:
             summary_record["summary"] = summary_resp.json()
-            print(json.dumps(summary_record["summary"], indent=2))
         else:
             summary_record["error"] = f"summary returned HTTP {summary_resp.status_code}"
-            print(f"Summary returned HTTP {summary_resp.status_code}")
+            logger.warning("summary returned HTTP %s", summary_resp.status_code)
     except (requests.RequestException, ValueError) as exc:
         summary_record["error"] = f"could not fetch metrics summary: {exc}"
-        print(f"Could not fetch metrics summary: {exc}")
+        logger.warning("could not fetch metrics summary: %s", exc)
 
+    exported_files = None
     if not args.no_snapshot:
         try:
-            snapshot = export_emulation_snapshot(
+            exported_files = export_emulation_snapshot(
                 snapshots_dir=args.snapshot_dir,
                 visualizer_url=args.visualizer_url,
                 clients=[summary_record],
                 label=args.snapshot_label,
+                run_id=args.run_id,
+                total_elapsed_seconds=total_elapsed_seconds,
+                threshold_position=args.threshold_position,
             )
         except (SnapshotError, OSError, TypeError, ValueError) as exc:
             raise SystemExit(f"emulation finished, but snapshot export failed: {exc}") from exc
-        print(f"Snapshot saved: {snapshot['snapshot_filename']}")
+    print_emulation_report(args.run_id, total_expected, [summary_record], exported_files)
 
 
 if __name__ == "__main__":

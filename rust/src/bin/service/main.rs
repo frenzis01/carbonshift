@@ -48,6 +48,9 @@
 //! - `CARBONSHIFT_SOLVER_STRATEGY` (default `dp`): registered solver strategy
 //!   name. `2f_replan` selects the `2f` engine with future-assignment
 //!   replanning and automatically limits the scheduler to one solver worker.
+//! - `CARBONSHIFT_BATCH_SIZE` (default `4`): number of new requests that
+//!   normally triggers a full batch; slot-close flushes may solve smaller
+//!   batches, while replanning may make a solver input larger.
 //! - `DISPATCHER_POLL_INTERVAL_MS` (default `200`): how often the dispatcher
 //!   checks for assignments ready to send to the executor; lower it (e.g.
 //!   `20`) for snappier emulation tests.
@@ -160,6 +163,12 @@ async fn main() {
     cfg.logging.enable_progress_display = false;
     cfg.logging.enable_solver_logging = env_or("CARBONSHIFT_ENABLE_SOLVER_LOGGING", "0") == "1";
     configure_solver_strategy(&mut cfg, &requested_solver_strategy);
+    cfg.solver.batch_size = env_or("CARBONSHIFT_BATCH_SIZE", "4")
+        .parse()
+        .expect("CARBONSHIFT_BATCH_SIZE must be a positive integer");
+    if cfg.solver.batch_size == 0 {
+        panic!("CARBONSHIFT_BATCH_SIZE must be greater than zero");
+    }
     tracing::info!(
         requested_strategy = %requested_solver_strategy,
         engine = %cfg.solver.solver_strategy,
@@ -291,6 +300,10 @@ async fn main() {
         request_archive,
     );
     state.set_scheduler_statistics(scheduler.statistics_reader());
+    if env_or("CARBONSHIFT_LEARN_ESTIMATES", "0") == "1" {
+        state.enable_estimate_learning();
+        tracing::info!("learning flavour estimates from executor results");
+    }
     if let Some(alignment) = realtime_alignment {
         state.set_wall_clock_alignment(alignment);
     }

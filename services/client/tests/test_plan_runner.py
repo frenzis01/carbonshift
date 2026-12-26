@@ -104,6 +104,27 @@ def test_send_slot_batch_submits_every_request_and_tracks_them(monkeypatch, tmp_
     assert all(call["task_kind"] == "text_generation" for call in calls)
 
 
+def test_send_slot_batch_preserves_zero_slot_deadline(monkeypatch, tmp_path):
+    fake_submit, calls = make_fake_submit()
+    monkeypatch.setattr(plan_runner, "submit", fake_submit)
+
+    tracker = RequestTracker(str(tmp_path / "metrics.jsonl"), timeout_seconds=60)
+    reference = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    batch = _specs(reference, [0])
+    batch[0]["deadline_at"] = reference
+
+    submitted = plan_runner.send_slot_batch(
+        tracker,
+        batch,
+        slot_minutes=30.0,
+        deadline_reference=reference,
+    )
+
+    assert submitted == 1
+    assert calls[0]["deadline_seconds"] == 0.0
+    assert tracker.all()[0]["deadline_seconds"] == 0.0
+
+
 def test_send_slot_batch_keeps_profile_separate_from_executor_task(monkeypatch, tmp_path):
     fake_submit, calls = make_fake_submit()
     monkeypatch.setattr(plan_runner, "submit", fake_submit)
@@ -154,9 +175,8 @@ def test_send_slot_batch_skips_a_failed_submit_without_aborting_the_slot(monkeyp
     assert len(tracker.all()) == 1  # and only it is tracked
 
 
-def test_send_slot_batch_derives_a_positive_deadline(monkeypatch, tmp_path):
-    """`deadline_seconds` is what carbonshift schedules against, so it must be
-    positive even when the deadline instant is already in the past."""
+def test_send_slot_batch_clamps_a_past_deadline_to_zero(monkeypatch, tmp_path):
+    """A past boundary maps to the current arrival slot, not an extra slot."""
     fake_submit, calls = make_fake_submit()
     monkeypatch.setattr(plan_runner, "submit", fake_submit)
 
@@ -164,7 +184,7 @@ def test_send_slot_batch_derives_a_positive_deadline(monkeypatch, tmp_path):
     past = datetime.now(timezone.utc) - timedelta(hours=5)
     plan_runner.send_slot_batch(tracker, _specs(past, [0]), slot_minutes=30.0)
 
-    assert calls[0]["deadline_seconds"] >= 1.0
+    assert calls[0]["deadline_seconds"] == 0.0
 
 
 def test_send_slot_batch_uses_simulated_time_for_manual_deadline_slack(monkeypatch, tmp_path):

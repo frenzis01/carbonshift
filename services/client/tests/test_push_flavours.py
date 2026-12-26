@@ -1,6 +1,8 @@
 """Calibration rows become stable profile definitions with seconds-based costs."""
 from __future__ import annotations
 
+import pytest
+
 from app.qos_profiles import build_task_profiles, default_error_threshold
 
 
@@ -45,9 +47,9 @@ def test_stale_model_for_the_same_task_flavour_is_superseded_by_the_newer_one():
     assert result["question_answering"]["flavours"][0]["error"] == 13.5
 
 
-def test_default_error_threshold_is_75_percent_between_min_and_max():
+def test_default_error_threshold_is_40_percent_between_min_and_max():
     flavours = [{"name": "Accurate", "error": 10.0}, {"name": "Fast", "error": 20.0}]
-    assert default_error_threshold(flavours, 0.75) == 17.5
+    assert default_error_threshold(flavours, 0.4) == 14.0
 
 
 def test_default_error_threshold_position_zero_is_the_minimum():
@@ -73,10 +75,10 @@ def test_profile_builder_creates_a_stable_complete_profile_for_legacy_calibratio
 
     profile = build_task_profiles(stats)["question_answering"]
 
-    assert profile["profile_id"] == "question_answering-calibrated-v1"
+    assert profile["profile_id"] == "question_answering-calibrated-v2"
     assert profile["task_kind"] == "question_answering"
     assert profile["error_semantics"] == "word-overlap-f1-v1"
-    assert profile["max_error_threshold"] == 12.0
+    assert profile["max_error_threshold"] == pytest.approx(7.8)
     assert profile["error_window"] == {
         "past_slots": 12,
         "future_slots": 14,
@@ -99,7 +101,7 @@ def test_profile_builder_uses_recorded_semantics_for_open_task_kinds():
 
     profile = build_task_profiles(stats)["summarization"]
 
-    assert profile["profile_id"] == "summarization-calibrated-v1"
+    assert profile["profile_id"] == "summarization-calibrated-v2"
     assert profile["task_kind"] == "summarization"
     assert profile["error_semantics"] == "rouge-l-error-v1"
 

@@ -214,6 +214,32 @@ def test_on_callback_with_actual_carbon_cost_computes_actual_saving_pct(tmp_path
     assert record["carbon_saving_pct"] == 50.0  # predicted figures unaffected
 
 
+def test_callback_replaces_replanned_ack_flavour_and_forecast_cost(tmp_path):
+    tracker = make_tracker(tmp_path)
+    tracker.add(TrackedRequest(
+        "1",
+        "ner",
+        30.0,
+        datetime.now(timezone.utc),
+        make_ack(flavour="Accurate", carbon_cost=1.0, baseline_carbon_cost=2.0),
+    ))
+
+    tracker.on_callback(
+        "1",
+        True,
+        {"flavour": "Balanced"},
+        None,
+        forecast_carbon_cost=1.5,
+    )
+
+    record = tracker.get("1").to_dict()
+    assert record["flavour"] == "Balanced"
+    assert record["carbon_cost"] == 1.5
+    assert record["carbon_saving_pct"] == 25.0
+    assert tracker.summary()["by_task_flavour"]["ner/Balanced"]["count"] == 1
+    assert "ner/Accurate" not in tracker.summary()["by_task_flavour"]
+
+
 def test_summary_and_progress_aggregate_actual_carbon_savings(tmp_path):
     tracker = make_tracker(tmp_path)
     tracker.add(TrackedRequest("1", "text_generation", 30.0, datetime.now(timezone.utc),
@@ -238,6 +264,50 @@ def test_summary_and_progress_aggregate_actual_carbon_savings(tmp_path):
     assert prog["avg_carbon_saving_pct"] == 20.0
     assert prog["avg_actual_carbon_saving_pct"] == 50.0
 
+
+def test_summary_reports_actual_error_sample_count(tmp_path):
+    tracker = make_tracker(tmp_path)
+    tracker.add(TrackedRequest(
+        "1",
+        "ner",
+        30.0,
+        datetime.now(timezone.utc),
+        make_ack(flavour="Balanced"),
+    ))
+    tracker.add(TrackedRequest(
+        "2",
+        "ner",
+        30.0,
+        datetime.now(timezone.utc),
+        make_ack(flavour="Balanced"),
+    ))
+    tracker.on_callback("1", True, {"actual_error_pct": 12.0}, None)
+    tracker.on_callback("2", True, {}, None)
+
+    metrics = tracker.summary()["by_task_flavour"]["ner/Balanced"]
+
+    assert metrics["actual_error_pct_avg"] == 12.0
+    assert metrics["actual_error_count"] == 1
+
+
+
+def test_summary_reports_actual_error_sample_count_per_task_flavour(tmp_path):
+    tracker = make_tracker(tmp_path)
+    for request_id in ("1", "2"):
+        tracker.add(TrackedRequest(
+            request_id,
+            "ner",
+            30.0,
+            datetime.now(timezone.utc),
+            make_ack(flavour="Balanced"),
+        ))
+    tracker.on_callback("1", True, {"actual_error_pct": 12.0}, None)
+    tracker.on_callback("2", True, {}, None)
+
+    metrics = tracker.summary()["by_task_flavour"]["ner/Balanced"]
+
+    assert metrics["actual_error_pct_avg"] == 12.0
+    assert metrics["actual_error_count"] == 1
 
 
 def test_to_dict_converts_scheduled_at_to_iso8601(tmp_path):

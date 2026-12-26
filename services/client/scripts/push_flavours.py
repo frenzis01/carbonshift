@@ -2,7 +2,7 @@
 """Registers calibrated QoS profiles from `model_stats.json`.
 
 Each task receives a stable, versioned profile ID (for example,
-`question_answering-calibrated-v1`). Requests use that profile ID explicitly;
+`question_answering-calibrated-v2`). Requests use that profile ID explicitly;
 the executor task kind remains a separate field.
 
 `duration` is sent in *milliseconds* (rounded, minimum 1): real model
@@ -18,8 +18,8 @@ default (4%) is tuned for a generic case and can be far stricter than what
 any of a task's real calibrated flavours can achieve (e.g. text_generation's
 cheapest flavour may sit at 20-40% error), which would make that task's
 cheaper flavours permanently infeasible. Default: `--threshold-position`
-(0-1, default 0.75) of the way between the task's min and max calibrated
-error — e.g. accurate=10%, fast=20% -> threshold=17.5%. Pass
+(0-1, default 0.4) of the way between the task's min and max calibrated
+error — e.g. accurate=10%, fast=20% -> threshold=14%. Pass
 `--threshold-position` to move it. Profiles are immutable: use a new profile
 version if you change their policy.
 
@@ -51,7 +51,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model-stats", default=str(settings.qos_profile_stats_path))
     parser.add_argument("--threshold-position", type=float, default=settings.qos_profile_threshold_position,
-                         help="0-1 fraction between each task's min and max calibrated error (default: 0.75).")
+                         help="0-1 fraction between each task's min and max calibrated error (default: 0.4).")
     parser.add_argument("--profile-version", default=settings.qos_profile_version,
                          help="Stable version suffix; bump it when calibration changes an immutable profile.")
     args = parser.parse_args()

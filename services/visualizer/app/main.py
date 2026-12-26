@@ -69,6 +69,114 @@ def _snapshot_profile_catalog(views: dict[str, Any]) -> list[dict[str, Any]]:
     return visible_profiles
 
 
+def _merge_snapshot_actual_error_means(
+    view: dict[str, Any],
+    summary: dict[str, Any],
+    selected_profile_id: str | None,
+) -> dict[str, Any]:
+    """Restore measured per-flavour error means from the paired client summary.
+
+    Older dashboard snapshots predate ``indicators.by_flavour.actual_error_pct_avg``.
+    Their paired summary sidecar retained actual-error means by task/flavour, so
+    use those aggregates when serving a saved snapshot without rewriting it.
+    """
+    indicators = view.get("indicators")
+    by_flavour = indicators.get("by_flavour") if isinstance(indicators, dict) else None
+    clients = summary.get("clients")
+    if not isinstance(by_flavour, dict) or not isinstance(clients, list):
+        return view
+
+    profile = next(
+        (
+            item
+            for item in view.get("profile_catalog", [])
+            if isinstance(item, dict) and item.get("profile_id") == selected_profile_id
+        ),
+        None,
+    ) if selected_profile_id else None
+    selected_task = profile.get("task_kind") if isinstance(profile, dict) else None
+    canonical_names = {
+        name.casefold(): name for name in by_flavour if isinstance(name, str)
+    }
+    totals: dict[str, list[float]] = {}
+
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        task = client.get("task")
+        client_summary = client.get("summary")
+        if not isinstance(client_summary, dict):
+            continue
+        if selected_task is not None and task != selected_task:
+            continue
+
+        scheduler = client_summary.get("scheduler")
+        active_profiles = scheduler.get("profiles") if isinstance(scheduler, dict) else None
+        if selected_profile_id is not None and isinstance(active_profiles, dict):
+            if active_profiles:
+                if (
+                    selected_profile_id not in active_profiles
+                    or len(active_profiles) != 1
+                ):
+                    continue
+
+        groups = client_summary.get("by_task_flavour")
+        if not isinstance(groups, dict):
+            continue
+        for task_flavour, metrics in groups.items():
+            if not isinstance(task_flavour, str) or not isinstance(metrics, dict):
+                continue
+            parts = task_flavour.split("/", 1)
+            if len(parts) != 2 or (task is not None and parts[0] != task):
+                continue
+            name = canonical_names.get(parts[1].casefold())
+            if name is None:
+                continue
+            actual_error = metrics.get("actual_error_pct_avg")
+            if (
+                isinstance(actual_error, bool)
+                or not isinstance(actual_error, (int, float))
+            ):
+                continue
+            count = metrics.get("actual_error_count")
+            if count is None:
+                count = metrics.get("completed", 0)
+            if (
+                isinstance(count, bool)
+                or not isinstance(count, (int, float))
+                or count <= 0
+            ):
+                continue
+            aggregate = totals.setdefault(name, [0.0, 0.0])
+            aggregate[0] += float(actual_error) * count
+            aggregate[1] += count
+
+    if not totals:
+        return view
+    updated_by_flavour = {
+        name: (
+            {
+                **metrics,
+                "actual_error_pct_avg": totals[name][0] / totals[name][1],
+            }
+            if (
+                name in totals
+                and isinstance(metrics, dict)
+                and metrics.get("actual_error_pct_avg") is None
+            )
+            else metrics
+        )
+        for name, metrics in by_flavour.items()
+    }
+    return {
+        **view,
+        "indicators": {
+            **indicators,
+            "by_flavour": updated_by_flavour,
+        },
+    }
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -81,7 +189,7 @@ def api_data(
 ) -> JSONResponse:
     if snapshot_id is not None:
         try:
-            snapshot, _ = load_snapshot(settings.snapshots_dir, snapshot_id)
+            snapshot, summary = load_snapshot(settings.snapshots_dir, snapshot_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Snapshot not found") from exc
         views = snapshot["views"]
@@ -98,6 +206,11 @@ def api_data(
             **data,
             "profile_catalog": _snapshot_profile_catalog(views),
         }
+        data = _merge_snapshot_actual_error_means(
+            data,
+            summary,
+            qos_profile_id,
+        )
         return JSONResponse(data)
 
     data = get_dashboard_data(qos_profile_id=qos_profile_id)
@@ -394,6 +507,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       min-height: var(--plot-height);
       overflow-x: auto;
     }
+    .assignment-plot-wrapper {
+      --plot-height: 630px;
+    }
     .ci-strip-caption {
       margin: 0 100px 4px 50px;
       color: var(--text-muted);
@@ -450,9 +566,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </select>
 
       <label for="profile-select" style="font-size:0.85rem; color:var(--text-muted);">QoS profile:</label>
-      <select id="profile-select" onchange="selectProfile(this.value)">
-        <option value="">All profiles</option>
-      </select>
+      <select id="profile-select" onchange="selectProfile(this.value)"></select>
 
       <input id="snapshot-label" type="text" maxlength="100" placeholder="Snapshot name" aria-label="Snapshot name">
       <button id="export-snapshot-btn" class="btn" onclick="exportSnapshot()">Export snapshot</button>
@@ -496,12 +610,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card-subtext">Carbon saving percentage compared to baseline</div>
     </div>
     <div class="card">
-      <div class="card-label">Forecasted Pending Cost</div>
-      <div class="card-value" id="kpi-pending-cost">0.0 gCO₂</div>
-      <div class="card-subtext">For not-yet-processed requests</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Avg Actual Exec Time</div>
+      <div class="card-label">Avg per-request Exec Time</div>
       <div class="card-value" id="kpi-avg-exec-time">-</div>
       <div class="card-subtext" id="kpi-baseline-exec-time">Baseline: -</div>
     </div>
@@ -511,12 +620,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <section class="chart-container">
     <div class="chart-header">
       <div>
-        <div class="chart-title">Assignment Timeline & Carbon Intensity</div>
+        <div class="chart-title">Assignment Timeline</div>
         <div class="chart-desc">Selected-profile assignments, with capacity tiers and carbon intensity shown separately.</div>
       </div>
     </div>
     <div class="ci-strip-caption">Carbon intensity by slot · g (future slots use forecast)</div>
-    <div id="assignment-plot" class="plot-wrapper"></div>
+    <div id="assignment-plot" class="plot-wrapper assignment-plot-wrapper"></div>
   </section>
 
   <!-- Plot 2: Average Error Over Slots -->
@@ -548,7 +657,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <!-- Detailed Breakdowns -->
   <section class="breakdown-grid">
     <div class="card">
-      <div class="card-label">Execution Time By Flavour (sec)</div>
+      <div class="card-label">Quality of Service details</div>
       <table>
         <thead>
           <tr>
@@ -556,15 +665,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <th>Count</th>
             <th>Avg Time</th>
             <th>Baseline Time</th>
+            <th>Duration<br><small>estimated / actual mean</small></th>
+            <th>Error<br><small>estimated / actual mean</small></th>
           </tr>
         </thead>
         <tbody id="flavour-table-body">
-          <tr><td colspan="4" style="text-align:center;">Loading...</td></tr>
+          <tr><td colspan="6" style="text-align:center;">Loading...</td></tr>
         </tbody>
       </table>
-    </div>
-    <div class="card">
-      <div class="card-label">Scheduler & Horizon Details</div>
       <table>
         <tbody>
           <tr><td>Selected QoS Profile</td><td id="info-profile">All profiles</td></tr>
@@ -572,7 +680,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <tr><td>Error Window (past/future/decay)</td><td id="info-error-window">-</td></tr>
           <tr><td>Profile / All-profile Error Avg</td><td id="info-global-error">-</td></tr>
           <tr><td>Selected Profile Threshold</td><td id="info-error-threshold">Not applicable</td></tr>
-          <tr><td>Horizon Total Slots</td><td id="info-total-slots">-</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <div class="card-label">Scheduler and Horizon details</div>
+      <table>
+        <tbody>
+          <tr><td>Forecasted Pending Cost</td><td id="info-pending-cost">-</td></tr>
           <tr><td>Completed Requests</td><td id="info-completed-reqs">-</td></tr>
           <tr><td>In-progress Requests</td><td id="info-dispatched-reqs">-</td></tr>
           <tr><td>Failed Requests</td><td id="info-failed-reqs">-</td></tr>
@@ -664,11 +779,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const data = await resp.json();
         if (requestGeneration !== dataRequestGeneration) return;
         rawData = data;
-        selectedProfileId = rawData.indicators.qos_profile_id || '';
-        const profiles = rawData.profile_catalog && rawData.profile_catalog.length
-          ? rawData.profile_catalog
-          : (rawData.active_profiles || []);
-        renderProfileSelector(profiles);
+        const activeProfiles = (rawData.active_profiles || [])
+          .filter(profile => profile && profile.active === true);
+        const responseProfileId = rawData.indicators.qos_profile_id || '';
+        const nextProfileId = activeProfiles.length === 1
+          ? activeProfiles[0].profile_id
+          : responseProfileId;
+        if (nextProfileId !== selectedProfileId) {
+          selectedProfileId = nextProfileId;
+          renderProfileSelector(activeProfiles, selectedProfileId);
+          fetchData();
+          return;
+        }
+        renderProfileSelector(activeProfiles, selectedProfileId);
         renderAll();
         renderSourceState();
       } catch (e) {
@@ -751,17 +874,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
-    function renderProfileSelector(profiles) {
+    function renderProfileSelector(activeProfiles, selectedId) {
       const selector = document.getElementById('profile-select');
-      const effectiveProfileId = rawData.indicators.qos_profile_id || '';
       selector.replaceChildren();
 
-      const allOption = document.createElement('option');
-      allOption.value = '';
-      allOption.textContent = 'All profiles';
-      selector.appendChild(allOption);
+      if (activeProfiles.length > 1) {
+        const allOption = document.createElement('option');
+        allOption.value = '';
+        allOption.textContent = 'All profiles';
+        selector.appendChild(allOption);
+      } else if (activeProfiles.length === 0) {
+        const emptyOption = document.createElement('option');
+        emptyOption.value = '';
+        emptyOption.textContent = 'No active profiles';
+        selector.appendChild(emptyOption);
+      }
 
-      for (const profile of profiles) {
+      for (const profile of activeProfiles) {
         const option = document.createElement('option');
         option.value = profile.profile_id;
         option.textContent = profile.task_kind
@@ -769,7 +898,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           : profile.profile_id;
         selector.appendChild(option);
       }
-      selector.value = effectiveProfileId;
+      selector.disabled = activeProfiles.length === 0;
+      selector.value = selectedId;
     }
 
     function selectProfile(profileId) {
@@ -954,13 +1084,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         savingEl.className = 'card-value saving-value';
       }
 
-      document.getElementById('kpi-pending-cost').textContent = `${ind.forecasted_pending_carbon_cost} gCO₂`;
       document.getElementById('kpi-avg-exec-time').textContent = ind.overall_avg_exec_sec ? `${(ind.overall_avg_exec_sec * 1000).toFixed(1)} ms` : '-';
       document.getElementById('kpi-baseline-exec-time').textContent = ind.overall_baseline_exec_sec ? `Baseline: ${(ind.overall_baseline_exec_sec * 1000).toFixed(1)} ms` : 'Baseline: -';
 
       // Table & Side info
       const tbody = document.getElementById('flavour-table-body');
       tbody.innerHTML = '';
+      const formatEstimate = (value, range, format) => {
+        if (value !== null && value !== undefined) return format(value);
+        if (Array.isArray(range) && range.length === 2) {
+          return `${format(range[0])}–${format(range[1])}`;
+        }
+        return '-';
+      };
+      const formatEstimateActual = (estimate, range, actual, format) => {
+        const estimateText = formatEstimate(estimate, range, format);
+        const actualText = actual !== null && actual !== undefined ? format(actual) : '-';
+        return `${estimateText} / ${actualText}`;
+      };
       for (const [flv, st] of Object.entries(ind.by_flavour || {})) {
         const dotColor = flavourColor(flv);
         const tr = document.createElement('tr');
@@ -969,6 +1110,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <td>${st.count}</td>
           <td>${st.avg_exec_sec ? (st.avg_exec_sec * 1000).toFixed(1) + ' ms' : '-'}</td>
           <td>${st.baseline_avg_sec ? (st.baseline_avg_sec * 1000).toFixed(1) + ' ms' : '-'}</td>
+          <td>${formatEstimateActual(
+            st.estimated_duration_sec,
+            st.estimated_duration_range_sec,
+            st.avg_exec_sec,
+            value => `${(Number(value) * 1000).toFixed(1)} ms`,
+          )}</td>
+          <td>${formatEstimateActual(
+            st.estimated_error_pct,
+            st.estimated_error_range_pct,
+            st.actual_error_pct_avg,
+            value => `${Number(value).toFixed(2)}%`,
+          )}</td>
         `;
         tbody.appendChild(tr);
       }
@@ -984,20 +1137,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         displayedError !== null && displayedError !== undefined ? `${displayedError}%` : '-';
       document.getElementById('info-error-threshold').textContent =
         ind.max_error_threshold !== null && ind.max_error_threshold !== undefined
-          ? `${ind.max_error_threshold}%`
+          ? `${Number(ind.max_error_threshold).toFixed(2)}%`
           : 'Not applicable';
-      document.getElementById('info-total-slots').textContent = ind.total_slots;
       document.getElementById('info-completed-reqs').textContent = ind.completed_requests;
       document.getElementById('info-dispatched-reqs').textContent = ind.dispatched_requests;
       document.getElementById('info-failed-reqs').textContent = ind.failed_requests;
       document.getElementById('info-pending-reqs').textContent = ind.pending_requests;
+      document.getElementById('info-pending-cost').textContent =
+        ind.forecasted_pending_carbon_cost !== null &&
+        ind.forecasted_pending_carbon_cost !== undefined
+          ? `${Number(ind.forecasted_pending_carbon_cost).toFixed(2)} gCO₂`
+          : '-';
       document.getElementById('info-actual-carbon-cost').textContent =
         ind.actual_carbon_cost !== null && ind.actual_carbon_cost !== undefined
-          ? `${ind.actual_carbon_cost} gCO₂`
+          ? `${Number(ind.actual_carbon_cost).toFixed(2)} gCO₂`
           : '-';
       document.getElementById('info-baseline-carbon-cost').textContent =
         ind.actual_baseline_carbon_cost !== null && ind.actual_baseline_carbon_cost !== undefined
-          ? `${ind.actual_baseline_carbon_cost} gCO₂`
+          ? `${Number(ind.actual_baseline_carbon_cost).toFixed(2)} gCO₂`
           : '-';
     }
 
@@ -1478,7 +1635,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         yaxis: {
           title: 'Error (%)',
           gridcolor: theme.grid,
-          zerolinecolor: theme.zeroLine
+          zerolinecolor: theme.zeroLine,
+          fixedrange: false
         },
         shapes: shapes,
         annotations: annotations

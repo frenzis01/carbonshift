@@ -68,6 +68,7 @@ class TrackedRequest:
         self.actual_carbon_cost: Optional[float] = None
         self.actual_baseline_carbon_cost: Optional[float] = None
         self.actual_error_pct: Optional[float] = None
+        self.final_forecast_carbon_cost: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
         end_to_end_seconds = None
@@ -75,7 +76,11 @@ class TrackedRequest:
         if self.callback_received_at:
             end_to_end_seconds = (self.callback_received_at - self.submitted_at).total_seconds()
             late = end_to_end_seconds > self.deadline_seconds
-        carbon_cost = self.ack.get("carbon_cost")
+        carbon_cost = (
+            self.final_forecast_carbon_cost
+            if self.final_forecast_carbon_cost is not None
+            else self.ack.get("carbon_cost")
+        )
         baseline_carbon_cost = self.ack.get("baseline_carbon_cost")
         carbon_saving_pct = None
         if carbon_cost is not None and baseline_carbon_cost:
@@ -96,6 +101,12 @@ class TrackedRequest:
         # get execution times from result
         execution_time_sec = self.result.get("execution_time_sec") if self.result else None
         baseline_execution_time_sec = self.result.get("baseline_execution_time_sec") if self.result else None
+        executed_flavour = self.result.get("flavour") if self.result else None
+        flavour = (
+            executed_flavour
+            if isinstance(executed_flavour, str) and executed_flavour
+            else self.ack.get("flavour")
+        )
         
         return {
             "request_id": self.request_id,
@@ -109,7 +120,7 @@ class TrackedRequest:
             "carbonshift_status": self.ack.get("status"),
             "scheduled_slot": self.ack.get("scheduled_slot"),
             "eta_seconds": self.ack.get("eta_seconds"),
-            "flavour": self.ack.get("flavour"),
+            "flavour": flavour,
             "scheduled_at": _unix_to_iso(self.ack.get("scheduled_at")),
             "carbon_cost": carbon_cost,
             "baseline_carbon_cost": baseline_carbon_cost,
@@ -163,6 +174,7 @@ class RequestTracker:
                      actual_baseline_carbon_cost: Optional[float] = None,
                      execution_time_sec: Optional[float] = None,
                      baseline_execution_time_sec: Optional[float] = None,
+                     forecast_carbon_cost: Optional[float] = None,
                      ) -> bool:
         with self._lock:
             t = self._by_id.get(request_id)
@@ -203,6 +215,7 @@ class RequestTracker:
             t.actual_carbon_cost = actual_carbon_cost
             t.actual_baseline_carbon_cost = actual_baseline_carbon_cost
             t.actual_error_pct = actual_error_pct
+            t.final_forecast_carbon_cost = forecast_carbon_cost
             t.status = "completed" if success else "failed"
             record = t.to_dict()
         self._persist(record)
@@ -283,7 +296,6 @@ class RequestTracker:
 
         total_carbon_cost = sum(carbon)
         total_baseline_carbon_cost = sum(baseline_carbon)
-        total_execution_time = sum(exec_time)
         total_baseline_execution_time = sum(baseline_exec_time)
         carbon_saving_value = None
         if total_baseline_carbon_cost:
@@ -351,6 +363,7 @@ class RequestTracker:
             "forecasted_execution_time_sec": round(forecasted_exec_time, ROUND_DIGITS) if forecasted_exec_time is not None else None,
             "forecasted_error_pct": round(forecasted_error, ROUND_DIGITS) if forecasted_error is not None else None,
             "actual_error_pct_avg": round(actual_error_pct_avg, ROUND_DIGITS) if actual_error_pct_avg is not None else None,
+            "actual_error_count": len(actual_error_pct),
             "execution_time_sec": _stats(exec_time),
             "baseline_execution_time_sec": _stats(baseline_exec_time),
             "carbon_cost": round(sum(carbon), ROUND_DIGITS),

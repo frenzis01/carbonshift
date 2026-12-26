@@ -10,6 +10,7 @@ pub mod archive;
 pub mod archive_coordinator;
 pub mod auth;
 pub mod dispatcher;
+pub mod estimates;
 pub mod handlers;
 pub mod models;
 pub mod server;

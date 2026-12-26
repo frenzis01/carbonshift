@@ -401,6 +401,9 @@ async fn stats_reports_tracked_request_counts() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = json_body(resp).await;
     assert_eq!(json["total"], 1);
+    assert_eq!(json["solver_strategy"], "dp");
+    assert_eq!(json["configured_batch_size"], 4);
+    assert_eq!(json["cumulative_executor_time_sec"], 0.0);
 }
 
 #[tokio::test]
@@ -443,7 +446,9 @@ async fn stats_reports_cumulative_solver_time_and_batch_size_distribution() {
         )
         .await
         .unwrap();
-    let timing = json_body(stats).await["solver_timing"].clone();
+    let stats_json = json_body(stats).await;
+    let timing = stats_json["solver_timing"].clone();
+    assert_eq!(stats_json["fallback_assigned_count"], 0);
     scheduler.stop();
 
     assert_eq!(timing["solver_runs"], 1);
@@ -2290,6 +2295,7 @@ async fn executor_callback_corrects_carbon_cost_with_actual_carbon_intensity() {
         .insert(scheduled_slot, actual_ci);
 
     let resp = app
+        .clone()
         .oneshot(json_request(
             "POST",
             &format!("/v1/callback/{request_id}"),
@@ -2635,6 +2641,7 @@ async fn executor_callback_corrects_carbon_cost_with_actual_execution_time() {
         format!(r#"{{"success": true, "result": {{"execution_time_sec": {actual_exec_time}}}}}"#);
 
     let resp = app
+        .clone()
         .oneshot(json_request(
             "POST",
             &format!("/v1/callback/{request_id}"),
@@ -2649,6 +2656,31 @@ async fn executor_callback_corrects_carbon_cost_with_actual_execution_time() {
         (corrected - predicted_cost * 0.4).abs() < 1e-9,
         "corrected={corrected}, expected={}",
         predicted_cost * 0.4
+    );
+
+    let duplicate = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            &format!("/v1/callback/{request_id}"),
+            &callback_body,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::OK);
+
+    let stats = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let stats = json_body(stats).await;
+    assert!(
+        (stats["cumulative_executor_time_sec"].as_f64().unwrap() - actual_exec_time).abs() < 1e-9
     );
 
     scheduler.stop();
@@ -2710,6 +2742,7 @@ async fn executor_callback_corrects_baseline_carbon_cost_with_execution_time_and
     );
 
     let resp = app
+        .clone()
         .oneshot(json_request(
             "POST",
             &format!("/v1/callback/{request_id}"),
@@ -2719,11 +2752,93 @@ async fn executor_callback_corrects_baseline_carbon_cost_with_execution_time_and
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let corrected_baseline = state.tracked.lock().unwrap()[&request_id].baseline_carbon_cost;
+    let (actual_baseline, forecast_baseline) = {
+        let guard = state.tracked.lock().unwrap();
+        let t = &guard[&request_id];
+        (
+            t.actual_baseline_carbon_cost.unwrap(),
+            t.baseline_carbon_cost,
+        )
+    };
     let expected = initial_baseline * 1.5 * 0.75;
     assert!(
-        (corrected_baseline - expected).abs() < 1e-9,
-        "corrected_baseline={corrected_baseline}, expected={expected}"
+        (actual_baseline - expected).abs() < 1e-9,
+        "actual_baseline={actual_baseline}, expected={expected}"
+    );
+    // The forecast baseline stays comparable with the forecast cost.
+    assert_eq!(forecast_baseline, initial_baseline);
+
+    scheduler.stop();
+}
+
+#[tokio::test]
+async fn learned_estimates_drive_later_assignments_and_baselines() {
+    let mut cfg = test_engine_config();
+    cfg.solver.batch_size = 1;
+    let cfg = Arc::new(cfg);
+    let shared_state = SharedState::new();
+    let metrics_logger = Arc::new(MetricsLogger::new(false, String::new(), String::new()));
+    let forecast = test_forecast(cfg.total_slots);
+    let mut scheduler = BatchScheduler::new(
+        shared_state.clone(),
+        cfg.clone(),
+        metrics_logger,
+        forecast.clone(),
+    );
+    scheduler.start();
+
+    let mut svc_cfg = test_service_cfg();
+    svc_cfg.submit_wait_timeout_secs = 5.0;
+    let mut state = AppState::new(shared_state.clone(), cfg, svc_cfg, forecast);
+    state.enable_estimate_learning();
+    let app = build_router(state.clone());
+
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&qos_profile_payload("qa-learning", 20.0)).unwrap();
+    profile["estimate_sample_counts"] = serde_json::json!({"Accurate": 1, "Fast": 1});
+    let resp = app
+        .clone()
+        .oneshot(json_request("POST", "/v1/profiles", &profile.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let submit = r#"{"deadline_seconds": 5, "qos_profile_id": "qa-learning",
+                     "task_kind": "question_answering"}"#;
+    let resp = app
+        .clone()
+        .oneshot(json_request("POST", "/v1/requests", submit))
+        .await
+        .unwrap();
+    let first_id = json_body(resp).await["request_id"].as_u64().unwrap();
+    assert_eq!(
+        shared_state.get_assignment(first_id).unwrap().flavour_name,
+        "Fast"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            &format!("/v1/callback/{first_id}"),
+            r#"{"success": true, "result": {"execution_time_sec": 10.0,
+                "actual_error_pct": 5.0, "baseline_execution_time_sec": 60.0}}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .oneshot(json_request("POST", "/v1/requests", submit))
+        .await
+        .unwrap();
+    let second_id = json_body(resp).await["request_id"].as_u64().unwrap();
+    // One prior sample and one measurement: the plain mean of the two.
+    let second = shared_state.get_assignment(second_id).unwrap();
+    assert_eq!((second.flavour_duration, second.error), (20.0, 10.0));
+    assert_eq!(
+        state.tracked.lock().unwrap()[&second_id].baseline_duration,
+        90.0
     );
 
     scheduler.stop();

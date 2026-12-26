@@ -105,7 +105,7 @@ def test_conflicting_custom_profile_and_calibration_id_is_rejected(tmp_path, mon
     definitions_path = tmp_path / "profiles.json"
     _write_calibration(stats_path)
     conflicting_definition = {
-        "profile_id": "question_answering-calibrated-v1",
+        "profile_id": "question_answering-calibrated-v2",
         "task_kind": "question_answering",
         "flavours": [],
         "error_semantics": "word-overlap-f1-v1",

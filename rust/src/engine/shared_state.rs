@@ -469,6 +469,28 @@ impl Inner {
         self.refresh_error_history_snapshot_for_profile(&profile_id);
     }
 
+    /// Give every assignment in `slot` one distinct capacity position (request
+    /// ID order) and recompute its cost. `cost_per_duration` is the slot's
+    /// carbon intensity times the duration-to-cost scale.
+    fn reprice_slot(&mut self, slot: i32, cost_per_duration: f64, tiers: &[CapacityTier]) {
+        let mut ids: Vec<u64> = self
+            .assignment_ids_by_slot_profile
+            .get(&slot)
+            .into_iter()
+            .flat_map(|by_profile| by_profile.values())
+            .flatten()
+            .copied()
+            .collect();
+        ids.sort_unstable();
+        for (position, id) in (1i64..).zip(ids) {
+            if let Some(assignment) = self.assignments.get_mut(&id) {
+                assignment.carbon_cost = cost_per_duration
+                    * get_capacity_multiplier(tiers, position)
+                    * assignment.flavour_duration;
+            }
+        }
+    }
+
     /// Assignments of `profile_id` that are still in the future (strictly after
     /// `current_slot`), so nothing has been dispatched for them yet and a
     /// replan can still change them. Soonest slot first, request ID within a
@@ -791,6 +813,10 @@ pub struct SharedState {
     /// planning input for that single slot, not history (executor-callback
     /// correction keeps its own per-slot record in the service layer).
     observed_intensity: Arc<Mutex<Option<(i32, f64)>>>,
+    /// Flavour estimates that replace a profile's registered ones at solve and
+    /// commit time. Only the live service writes them, when estimate learning
+    /// is enabled; offline simulations leave this empty.
+    flavour_overrides: Arc<RwLock<HashMap<QosProfileId, Arc<[Flavour]>>>>,
 }
 
 impl SharedState {
@@ -804,7 +830,25 @@ impl SharedState {
             settled_through_slot: Arc::new(AtomicI32::new(-1)),
             flush_requested_slot: Arc::new(AtomicI32::new(-1)),
             observed_intensity: Arc::new(Mutex::new(None)),
+            flavour_overrides: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Plan later batches of `profile_id` with `flavours` instead of the
+    /// registered ones.
+    pub fn set_flavour_override(&self, profile_id: QosProfileId, flavours: Vec<Flavour>) {
+        self.flavour_overrides
+            .write()
+            .unwrap()
+            .insert(profile_id, flavours.into());
+    }
+
+    pub fn flavour_override(&self, profile_id: &QosProfileId) -> Option<Arc<[Flavour]>> {
+        self.flavour_overrides
+            .read()
+            .unwrap()
+            .get(profile_id)
+            .cloned()
     }
 
     /// Record the measured carbon intensity of `slot`, replacing any earlier
@@ -1972,8 +2016,31 @@ impl SharedState {
             ));
         }
 
+        let replanning = materialized
+            .iter()
+            .any(|assignment| g.assignments.contains_key(&assignment.request_id));
         for assignment in &materialized {
             g.record_assignment(assignment.clone());
+        }
+        // The loop above releases replaced positions one request at a time, so
+        // it prices a replanned request behind the old copies of those not yet
+        // processed. Once the whole batch is recorded, reprice the still-future
+        // slots it touched from their final occupancy, as nshift does when a
+        // slot settles. Due and past slots are left alone: their cost may
+        // already be a measured one.
+        if replanning {
+            let current_slot = g.current_slot;
+            for &slot in slot_counts.keys().filter(|&&slot| slot > current_slot) {
+                if let Some(&carbon_intensity) = usize::try_from(slot)
+                    .ok()
+                    .and_then(|index| carbon_forecast.get(index))
+                {
+                    g.reprice_slot(slot, carbon_intensity * carbon_cost_duration_scale, tiers);
+                }
+            }
+            for assignment in &mut materialized {
+                assignment.carbon_cost = g.assignments[&assignment.request_id].carbon_cost;
+            }
         }
         for request in pending_requests {
             g.pending_since_virtual_ms.remove(&request.id);
@@ -2827,6 +2894,61 @@ mod tests {
     fn correct_assignment_carbon_cost_is_none_for_unknown_request() {
         let state = SharedState::new();
         assert_eq!(state.correct_assignment_carbon_cost(999, 2.5), None);
+    }
+
+    #[test]
+    fn replanning_a_slot_prices_each_position_once() {
+        let state = SharedState::new();
+        let profile_id = QosProfileId::default_profile();
+        let flavours = [Flavour {
+            name: "Accurate".to_string(),
+            error: 0.0,
+            duration: 1.0,
+        }];
+        let tiers = [
+            CapacityTier {
+                max_requests: Some(2),
+                multiplier: 1.0,
+            },
+            CapacityTier {
+                max_requests: None,
+                multiplier: 5.0,
+            },
+        ];
+        let commit = |requests: &[Request]| {
+            let proposal = SolverProposal {
+                placements: requests
+                    .iter()
+                    .map(|request| ProposedPlacement::new(request.id, 2, "Accurate".to_string()))
+                    .collect(),
+            };
+            state
+                .materialize_and_commit_proposal(
+                    &proposal,
+                    requests,
+                    &profile_id,
+                    0,
+                    &flavours,
+                    &[100.0; 4],
+                    &tiers,
+                    1.0,
+                )
+                .unwrap()
+        };
+        let requests: Vec<_> = (1..=4).map(|id| Request::new(id, 0, 3)).collect();
+
+        commit(&requests[..3]);
+        // Request 4 is new; the other three are replanned into the same slot.
+        let committed = commit(&requests);
+
+        // Four positions in a two-cheap-position slot: 1×, 1×, 5×, 5×.
+        let expected = vec![100.0, 100.0, 500.0, 500.0];
+        let returned: Vec<_> = committed.iter().map(|a| a.carbon_cost).collect();
+        assert_eq!(returned, expected);
+        let stored: Vec<_> = (1..=4)
+            .map(|id| state.get_assignment(id).unwrap().carbon_cost)
+            .collect();
+        assert_eq!(stored, expected);
     }
 
     #[test]

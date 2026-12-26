@@ -48,7 +48,11 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
                 {
                     "active_profiles": [{"profile_id": "profile-a"}],
                     "profile_catalog": profile_catalog,
-                    "indicators": {"qos_profile_id": profile_id},
+                    "indicators": {
+                        "qos_profile_id": profile_id,
+                        "profile_error_avg": 8.5 if profile_id == "profile-a" else None,
+                        "max_error_threshold": 10.0 if profile_id == "profile-a" else 12.0,
+                    },
                 }
             )
         return Response(
@@ -57,7 +61,11 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
                     {"profile_id": "profile-a"},
                 ],
                 "profile_catalog": profile_catalog,
-                "indicators": {"qos_profile_id": None},
+                "indicators": {"qos_profile_id": None, "global_error_avg": 8.5},
+                "assignment_plot": {
+                    "flavours": ["Accurate", "Fast"],
+                    "flavour_counts": [[2, 1], [0, 3]],
+                },
             }
         )
 
@@ -66,10 +74,42 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
         snapshots_dir=tmp_path,
         visualizer_url="http://visualizer:8500/",
         clients=[
-            {"label": "_1", "task": "ner", "summary": {"completed": 3}},
-            {"label": "_2", "task": "question_answering", "summary": {"completed": 2}},
+            {
+                "label": "_1",
+                "task": "ner",
+                "summary": {
+                    "completed": 3,
+                    "scheduler": {
+                        "solver_strategy": "2f_replan",
+                        "configured_batch_size": 4,
+                        "global_error_avg": 8.5,
+                        "global_error_count": 5,
+                        "fallback_assigned_count": 1,
+                        "cumulative_executor_time_sec": 15.0,
+                    },
+                },
+            },
+            {
+                "label": "_2",
+                "task": "question_answering",
+                "summary": {
+                    "completed": 2,
+                    "scheduler": {
+                        "generated_at": "2026-12-25T10:01:00+00:00",
+                        "solver_strategy": "2f_replan",
+                        "configured_batch_size": 4,
+                        "global_error_avg": 8.5,
+                        "global_error_count": 5,
+                        "fallback_assigned_count": 1,
+                        "cumulative_executor_time_sec": 15.0,
+                    },
+                },
+            },
         ],
         label="../../evening run",
+        run_id="E30",
+        total_elapsed_seconds=123.5,
+        threshold_position=0.75,
     )
 
     snapshots = list_snapshots(tmp_path)
@@ -78,6 +118,10 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert snapshots[0]["label"] == "../../evening run"
     assert ".." not in record["snapshot_filename"]
     assert record["summary_filename"].endswith("_summary.json")
+    assert record["snapshot_relative_path"].endswith(record["snapshot_filename"])
+    assert record["summary_relative_path"].endswith(record["summary_filename"])
+    assert record["snapshot_relative_path"].split("/", 1)[0].isdigit()
+    assert record["summary_relative_path"].split("/", 1)[0].isdigit()
     captured_at = datetime.fromisoformat(record["captured_at_utc"].replace("Z", "+00:00"))
     local_captured_at = captured_at.astimezone(ZoneInfo("Europe/Rome"))
     assert record["snapshot_filename"] == (
@@ -93,6 +137,21 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert summary["snapshot_id"] == snapshot["snapshot_id"]
     assert summary["captured_at_utc"] == snapshot["captured_at_utc"]
     assert summary["source"] == snapshot["source"] == "emulation"
+    assert summary["run_id"] == "E30"
+    assert summary["solver_strategy"] == "2f_replan"
+    assert summary["configured_batch_size"] == 4
+    assert summary["total_elapsed_seconds"] == 123.5
+    assert summary["cumulative_executor_time_sec"] == 15.0
+    assert summary["threshold_position"] == 0.75
+    assert summary["final_global_error_avg"] == 8.5
+    assert summary["final_error_count"] == 5
+    assert summary["final_profile_errors"]["profile-a"] == {
+        "task_kind": "ner",
+        "error_avg": 8.5,
+        "max_error_threshold": 10.0,
+    }
+    assert summary["final_flavour_counts"] == {"Accurate": 3, "Fast": 3}
+    assert summary["fallback_assigned_count"] == 1
     date_directory = _snapshot_date_directory(tmp_path, record)
     assert stat.S_IMODE((date_directory / record["snapshot_filename"]).stat().st_mode) == 0o666
     assert stat.S_IMODE((date_directory / record["summary_filename"]).stat().st_mode) == 0o666
@@ -118,6 +177,42 @@ def test_incomplete_snapshot_pair_is_not_listed_or_loadable(tmp_path):
     assert list_snapshots(tmp_path) == []
     with pytest.raises(FileNotFoundError):
         load_snapshot(tmp_path, record["snapshot_id"])
+
+
+def test_run_id_is_omitted_from_summary_when_not_provided(tmp_path):
+    record = write_snapshot(
+        snapshots_dir=tmp_path,
+        views={"all": {"active_profiles": []}, "by_profile": {}},
+        clients=[],
+        label="ad-hoc run",
+    )
+
+    _, summary = load_snapshot(tmp_path, record["snapshot_id"])
+
+    assert "run_id" not in summary
+
+
+def test_emulation_outputs_are_owned_by_the_host_user(monkeypatch, tmp_path):
+    import os
+
+    monkeypatch.setenv("SNAPSHOT_OWNER_UID", str(os.getuid()))
+    monkeypatch.setenv("SNAPSHOT_OWNER_GID", str(os.getgid()))
+    record = write_snapshot(
+        snapshots_dir=tmp_path,
+        views={"all": {"active_profiles": []}, "by_profile": {}},
+        clients=[],
+        label="host-owned",
+    )
+
+    date_directory = _snapshot_date_directory(tmp_path, record)
+    assert date_directory.stat().st_uid == os.getuid()
+    assert date_directory.stat().st_gid == os.getgid()
+    assert stat.S_IMODE(date_directory.stat().st_mode) == 0o755
+    for filename in (record["snapshot_filename"], record["summary_filename"]):
+        output = date_directory / filename
+        assert output.stat().st_uid == os.getuid()
+        assert output.stat().st_gid == os.getgid()
+        assert stat.S_IMODE(output.stat().st_mode) == 0o664
 
 
 def test_snapshot_view_collection_rejects_missing_profile_ids():

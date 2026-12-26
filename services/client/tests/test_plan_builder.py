@@ -42,3 +42,40 @@ def test_build_requests_carries_optional_profile_without_replacing_task(monkeypa
     assert all(item["task"] == "text_generation" for item in profiled)
     assert all(item["qos_profile_id"] == "text-generation-calibrated-v1" for item in profiled)
     assert "qos_profile_id" not in defaulted[0]
+
+
+def test_build_requests_generates_reproducible_zero_to_fourteen_slot_deadlines(monkeypatch):
+    monkeypatch.setattr(
+        plan_builder,
+        "load_examples",
+        lambda task, count, seed, source: [
+            {"input": {"prompt": str(index)}} for index in range(count)
+        ],
+    )
+    reference = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    kwargs = {
+        "task": "text_generation",
+        "total_slots": 1,
+        "per_slot_avg": 100,
+        "slot_minutes": 30,
+        "source": "synthetic",
+        "seed": 10,
+        "pattern": "flat",
+        "reference": reference,
+    }
+
+    first = plan_builder.build_requests(**kwargs)
+    second = plan_builder.build_requests(**kwargs)
+
+    assert first == second
+    slack_slots = set()
+    for request in first:
+        start_at = datetime.fromisoformat(request["start_at"])
+        deadline_at = datetime.fromisoformat(request["deadline_at"])
+        slot_start = plan_builder.floor_to_slot(start_at, 30)
+        slack = (deadline_at - slot_start).total_seconds() / (30 * 60)
+        assert slack.is_integer()
+        assert 0 <= slack <= plan_builder.MAX_DEADLINE_SLACK_SLOTS
+        slack_slots.add(int(slack))
+    assert min(slack_slots) == 0
+    assert max(slack_slots) == plan_builder.MAX_DEADLINE_SLACK_SLOTS

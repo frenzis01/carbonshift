@@ -172,6 +172,10 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     monkeypatch.setattr(main_module, "get_stats", lambda: {
         "global_error_avg": 12.3,
         "global_error_count": 7,
+        "fallback_assigned_count": 2,
+        "cumulative_executor_time_sec": 12.75,
+        "solver_strategy": "2f_replan",
+        "configured_batch_size": 4,
         "solver_timing": {
             "solver_runs": 10,
             "cumulative_solver_time_ms": 125.0,
@@ -184,6 +188,10 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     })
     monkeypatch.setattr(main_module, "get_qos_profile", lambda profile_id: {
         "task_kind": "question_answering",
+        "flavours": [
+            {"name": "Accurate", "error": 3.0, "duration_sec": 0.2},
+            {"name": "Fast", "error": 15.0, "duration_sec": 0.05},
+        ],
         "error_semantics": "word-overlap-f1-v1",
         "max_error_threshold": 17.5,
         "error_window": {"past_slots": 12, "future_slots": 14, "past_decay_slots": 12},
@@ -193,6 +201,10 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     scheduler = client.get("/metrics/summary").json()["scheduler"]
     assert scheduler["global_error_avg"] == 12.3
     assert scheduler["global_error_count"] == 7
+    assert scheduler["fallback_assigned_count"] == 2
+    assert scheduler["cumulative_executor_time_sec"] == 12.75
+    assert scheduler["solver_strategy"] == "2f_replan"
+    assert scheduler["configured_batch_size"] == 4
     assert scheduler["solver_timing"]["cumulative_solver_time_ms"] == 125.0
     assert scheduler["solver_timing"]["avg_solver_ms_per_batch"] == 12.5
     assert scheduler["solver_timing"]["avg_solver_ms_per_solver_input_request"] == 2.5
@@ -200,6 +212,10 @@ def test_metrics_summary_scheduler_section_surfaces_carbonshift_data(client, mon
     assert scheduler["solver_timing"]["min_batch_size"] == 1
     assert scheduler["solver_timing"]["max_batch_size"] == 12
     assert scheduler["profiles"]["question-answering-calibrated-v1"]["error_semantics"] == "word-overlap-f1-v1"
+    assert scheduler["profiles"]["question-answering-calibrated-v1"]["flavours"] == [
+        {"name": "Accurate", "error": 3.0, "duration_sec": 0.2},
+        {"name": "Fast", "error": 15.0, "duration_sec": 0.05},
+    ]
 
 
 def test_metrics_progress_reflects_batches(client):

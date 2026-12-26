@@ -47,8 +47,8 @@ def default_error_threshold(flavours: list[dict[str, Any]], position: float) -> 
 
 def build_task_profiles(
     stats: dict[str, dict[str, Any]],
-    threshold_position: float = 0.75,
-    profile_version: str = "v1",
+    threshold_position: float = 0.4,
+    profile_version: str = "v2",
 ) -> dict[str, dict[str, Any]]:
     """Build complete immutable profile definitions from calibration data.
 
@@ -108,6 +108,13 @@ def build_task_profiles(
                 "past_decay_slots": 12,
             },
             "cumulative_error": {"enabled": True, "hard": True},
+            # Prior weight of each estimate when Carbonshift learns from
+            # executions; it does not change the profile's identity.
+            "estimate_sample_counts": {
+                entry["flavour"].capitalize(): entry["sample_count"]
+                for entry in entries_by_flavour.values()
+                if entry.get("sample_count")
+            },
         }
     return profiles
 
@@ -175,10 +182,16 @@ def load_configured_profiles(
                 )
             profile_id = profile["profile_id"]
             existing = configured_by_id.get(profile_id)
-            if existing is not None and existing != profile:
-                raise ValueError(
-                    f"QoS profile {profile_id!r} has conflicting local definitions"
-                )
+            if existing is not None:
+                calibrated_policy = {
+                    key: value for key, value in existing.items()
+                    if key != "estimate_sample_counts"
+                }
+                if existing != profile and calibrated_policy != profile:
+                    raise ValueError(
+                        f"QoS profile {profile_id!r} has conflicting local definitions"
+                    )
+                continue
             configured_by_id[profile_id] = profile
 
     return [configured_by_id[profile_id] for profile_id in sorted(configured_by_id)]

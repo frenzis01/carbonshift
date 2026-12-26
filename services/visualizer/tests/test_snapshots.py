@@ -71,6 +71,70 @@ def test_snapshot_api_preserves_profile_selection_and_summary_download(monkeypat
     assert summary.json()["clients"][0]["label"] == "_1"
 
 
+def test_snapshot_api_restores_actual_flavour_error_means_from_summary(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(main_module.settings, "snapshots_dir", tmp_path)
+    views = _views()
+    for view in (views["all"], *views["by_profile"].values()):
+        view["indicators"]["by_flavour"] = {"Balanced": {"estimated_error_pct": 40.0}}
+
+    record = write_snapshot(
+        snapshots_dir=tmp_path,
+        views=views,
+        clients=[
+            {
+                "task": "ner",
+                "summary": {
+                    "scheduler": {"profiles": {"profile-a": {}}},
+                    "by_task_flavour": {
+                        "ner/Balanced": {
+                            "completed": 2,
+                            "actual_error_pct_avg": 10.0,
+                        }
+                    },
+                },
+            },
+            {
+                "task": "question_answering",
+                "summary": {
+                    "scheduler": {"profiles": {"profile-b": {}}},
+                    "by_task_flavour": {
+                        "question_answering/Balanced": {
+                            "completed": 1,
+                            "actual_error_count": 2,
+                            "actual_error_pct_avg": 30.0,
+                        }
+                    },
+                },
+            },
+        ],
+    )
+
+    with TestClient(main_module.app) as client:
+        all_profiles = client.get(
+            "/api/data",
+            params={"snapshot_id": record["snapshot_id"]},
+        )
+        selected_profile = client.get(
+            "/api/data",
+            params={
+                "snapshot_id": record["snapshot_id"],
+                "qos_profile_id": "profile-a",
+            },
+        )
+
+    assert all_profiles.status_code == 200
+    assert all_profiles.json()["indicators"]["by_flavour"]["Balanced"][
+        "actual_error_pct_avg"
+    ] == 20.0
+    assert selected_profile.status_code == 200
+    assert selected_profile.json()["indicators"]["by_flavour"]["Balanced"][
+        "actual_error_pct_avg"
+    ] == 10.0
+
+
 def test_snapshot_api_recovers_profile_selector_from_saved_profile_views(
     monkeypatch,
     tmp_path,

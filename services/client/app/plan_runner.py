@@ -66,7 +66,7 @@ def send_slot_batch(tracker: RequestTracker, batch: list[dict[str, Any]],
         submitted_at = datetime.now(timezone.utc)
         deadline_end = ceil_to_slot_end(r["deadline_at"], slot_minutes)
         deadline_now = deadline_reference or submitted_at
-        deadline_seconds = max((deadline_end - deadline_now).total_seconds(), 1.0)
+        deadline_seconds = max((deadline_end - deadline_now).total_seconds(), 0.0)
         payload = {"task": r["task"], "input": r["input"]}
         qos_profile_id = r.get("qos_profile_id")
         try:

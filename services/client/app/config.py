@@ -31,9 +31,9 @@ class Settings:
     qos_profile_definitions_path: Optional[str] = (
         os.environ.get("CLIENT_QOS_PROFILE_DEFINITIONS_PATH") or None
     )
-    qos_profile_version: str = os.environ.get("CLIENT_QOS_PROFILE_VERSION", "v1")
+    qos_profile_version: str = os.environ.get("CLIENT_QOS_PROFILE_VERSION", "v2")
     qos_profile_threshold_position: float = float(
-        os.environ.get("CLIENT_QOS_PROFILE_THRESHOLD_POSITION", "0.75")
+        os.environ.get("CLIENT_QOS_PROFILE_THRESHOLD_POSITION", "0.4")
     )
     qos_profile_registration_attempts: int = int(
         os.environ.get("CLIENT_QOS_PROFILE_REGISTRATION_ATTEMPTS", "10")

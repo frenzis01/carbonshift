@@ -61,7 +61,9 @@ class ErrorMetricsTests(unittest.TestCase):
         self.assertIn("const ERROR_COLOR = '#d81b60';", response.text)
         self.assertIn("const WINDOW_ERROR_COLOR = '#f97316';", response.text)
         self.assertIn("const showProfileError = Boolean(selectedProfileId);", response.text)
-        self.assertIn("rawData.profile_catalog && rawData.profile_catalog.length", response.text)
+        self.assertIn("rawData.active_profiles || []", response.text)
+        self.assertIn("profile.active === true", response.text)
+        self.assertIn("if (activeProfiles.length > 1) {", response.text)
         self.assertIn("const errorHistory = showProfileError ? filteredErrorHistory(errorPlot) : null;", response.text)
         self.assertIn("y: errorHistory.cumulative", response.text)
         self.assertIn("name: `${errorPlot.error_avg_label} (last per slot)`", response.text)
@@ -74,6 +76,22 @@ class ErrorMetricsTests(unittest.TestCase):
         self.assertIn('id="info-actual-carbon-cost"', response.text)
         self.assertIn('id="info-baseline-carbon-cost"', response.text)
         self.assertIn("--plot-height: 420px;", response.text)
+        self.assertIn(".assignment-plot-wrapper", response.text)
+        self.assertIn("--plot-height: 630px;", response.text)
+        self.assertIn("Assignment Timeline</div>", response.text)
+        self.assertNotIn("Assignment Timeline & Carbon Intensity", response.text)
+        self.assertNotIn("Forecasted Pending Cost</div>", response.text)
+        self.assertIn("<tr><td>Forecasted Pending Cost</td><td id=\"info-pending-cost\">", response.text)
+        self.assertNotIn("Horizon Total Slots", response.text)
+        self.assertIn("Avg per-request Exec Time", response.text)
+        self.assertIn("Quality of Service details", response.text)
+        self.assertIn("fixedrange: false", response.text)
+        self.assertIn("function renderProfileSelector(activeProfiles, selectedId)", response.text)
+        self.assertIn("if (activeProfiles.length > 1)", response.text)
+        self.assertIn("const nextProfileId = activeProfiles.length === 1", response.text)
+        self.assertIn("Number(ind.max_error_threshold).toFixed(2)", response.text)
+        self.assertIn("Number(ind.actual_carbon_cost).toFixed(2)", response.text)
+        self.assertIn("Number(ind.actual_baseline_carbon_cost).toFixed(2)", response.text)
         self.assertIn(
             "selectedProfileId && plot.global_slot_occupancy_visible_by_default",
             response.text,
@@ -192,6 +210,10 @@ class ErrorMetricsTests(unittest.TestCase):
                 "task_kind": "question_answering",
                 "error_semantics": "word-overlap-f1-v1",
                 "max_error_threshold": 20.0,
+                "flavours": [
+                    {"name": "Balanced", "duration_sec": 0.4, "error": 10.0},
+                    {"name": "Fast", "duration_sec": 0.2, "error": 20.0},
+                ],
                 "error_window": {
                     "past_slots": 4,
                     "future_slots": 3,
@@ -204,6 +226,10 @@ class ErrorMetricsTests(unittest.TestCase):
                 "task_kind": "ner",
                 "error_semantics": "entity-set-f1-v1",
                 "max_error_threshold": 30.0,
+                "flavours": [
+                    {"name": "Balanced", "duration_sec": 0.7, "error": 40.0},
+                    {"name": "Fast", "duration_sec": 0.3, "error": 70.0},
+                ],
                 "error_window": {
                     "past_slots": 5,
                     "future_slots": 2,
@@ -381,6 +407,42 @@ class ErrorMetricsTests(unittest.TestCase):
         self.assertEqual(qa["indicators"]["qos_profile_id"], "qa-calibrated-v1")
         self.assertEqual(qa["indicators"]["error_semantics"], "word-overlap-f1-v1")
         self.assertEqual(qa["indicators"]["max_error_threshold"], 20.0)
+        self.assertEqual(
+            qa["indicators"]["by_flavour"]["Balanced"]["estimated_duration_sec"],
+            0.4,
+        )
+        self.assertEqual(
+            qa["indicators"]["by_flavour"]["Balanced"]["estimated_error_pct"],
+            10.0,
+        )
+        self.assertEqual(
+            qa["indicators"]["by_flavour"]["Balanced"]["avg_exec_sec"],
+            0.2,
+        )
+        self.assertEqual(
+            qa["indicators"]["by_flavour"]["Balanced"]["actual_error_pct_avg"],
+            14.0,
+        )
+        self.assertEqual(
+            all_profiles["indicators"]["by_flavour"]["Balanced"][
+                "estimated_duration_range_sec"
+            ],
+            [0.4, 0.7],
+        )
+        self.assertEqual(
+            all_profiles["indicators"]["by_flavour"]["Balanced"][
+                "estimated_error_range_pct"
+            ],
+            [10.0, 40.0],
+        )
+        self.assertEqual(
+            all_profiles["indicators"]["by_flavour"]["Balanced"]["avg_exec_sec"],
+            0.2,
+        )
+        self.assertEqual(
+            all_profiles["indicators"]["by_flavour"]["Balanced"]["actual_error_pct_avg"],
+            14.0,
+        )
         self.assertEqual(
             [profile["profile_id"] for profile in qa["active_profiles"]],
             ["qa-calibrated-v1", "ner-calibrated-v1"],
