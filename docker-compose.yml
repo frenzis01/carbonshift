@@ -18,6 +18,7 @@ services:
       MANUAL_CLOCK: "${MANUAL_CLOCK:-1}"
       CARBONSHIFT_SOLVER_STRATEGY: "${CARBONSHIFT_SOLVER_STRATEGY:-dp}"
       CARBONSHIFT_BATCH_SIZE: "${CARBONSHIFT_BATCH_SIZE:-4}"
+      CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM: "${CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM:-}"
       CARBONSHIFT_LEARN_ESTIMATES: "${CARBONSHIFT_LEARN_ESTIMATES:-0}"
       # The close-slot barrier waits for every due executor callback. Keep the
       # provider's HTTP timeout below longer than this server-side drain cap.
@@ -50,9 +51,15 @@ services:
       # Shadow Accurate-flavour pass per request, for empirical baseline
       # execution time + model-vs-model quality_score (see executor/README.md).
       EXECUTOR_COMPUTE_QUALITY_BASELINE: "${EXECUTOR_COMPUTE_QUALITY_BASELINE:-1}"
+      # Replays earlier model runs when set; the emulation launcher sets it.
+      EXECUTOR_RUN_CACHE_PATH: "${EXECUTOR_RUN_CACHE_PATH:-}"
+      SNAPSHOT_OWNER_UID: "${SNAPSHOT_OWNER_UID:-}"
+      SNAPSHOT_OWNER_GID: "${SNAPSHOT_OWNER_GID:-}"
     volumes:
       # Persists downloaded model weights across container restarts/rebuilds.
       - hf-cache:/root/.cache/huggingface
+      # Holds the run cache next to the saved emulation snapshots.
+      - ./tests/emulation/snapshots:/snapshots
 
   client:
     build:

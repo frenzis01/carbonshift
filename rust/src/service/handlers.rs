@@ -1864,7 +1864,11 @@ pub async fn submit_request(
                 }),
             ));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Never sleep past the deadline, so timeouts below the poll step hold.
+        tokio::time::sleep_until(
+            deadline.min(tokio::time::Instant::now() + Duration::from_millis(50)),
+        )
+        .await;
     }
 }
 

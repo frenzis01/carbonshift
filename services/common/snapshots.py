@@ -270,6 +270,28 @@ def _final_flavour_counts(views: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+def _accurate_shadow_time_sec(clients: list[dict[str, Any]]) -> float | None:
+    """Time spent in the Accurate shadow runs of non-Accurate requests.
+
+    The scheduler's cumulative executor time only counts assigned flavours, but
+    the executor also runs Accurate on every other request to measure its
+    baseline, and reports that duration as `baseline_execution_time_sec`.
+    Each client summarizes only its own requests, so the clients add up.
+    """
+    totals = [
+        stats["baseline_execution_time_sec"]["avg"] * stats["completed"]
+        for client in clients
+        if isinstance(client.get("summary"), dict)
+        for task_flavour, stats in client["summary"].get("by_task_flavour", {}).items()
+        if not task_flavour.lower().endswith("/accurate")
+        and (stats.get("baseline_execution_time_sec") or {}).get("avg") is not None
+    ]
+    if totals:
+        return sum(totals)
+    # A run that used only Accurate made no shadow runs, which is a known zero.
+    return 0.0 if any(isinstance(client.get("summary"), dict) for client in clients) else None
+
+
 def write_snapshot(
     snapshots_dir: Path,
     views: dict[str, Any],
@@ -423,6 +445,9 @@ def write_snapshot(
         summary_document["total_run_elapsed_seconds"] = total_run_elapsed_seconds
     if cumulative_executor_time_sec is not None:
         summary_document["cumulative_executor_time_sec"] = cumulative_executor_time_sec
+    shadow_time_sec = _accurate_shadow_time_sec(clients)
+    if shadow_time_sec is not None:
+        summary_document["cumulative_accurate_shadow_time_sec"] = shadow_time_sec
     if threshold_position is not None:
         summary_document["threshold_position"] = threshold_position
     if final_global_error_avg is not None:

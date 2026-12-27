@@ -181,8 +181,17 @@ cd "$compose_dir"
 # All clients must receive every provider tick, including clients idle in a
 # single-task run, so the same Compose profile supports every matrix experiment.
 export MANUAL_CLOCK=1
-export SUBMIT_WAIT_TIMEOUT_SECS="${SUBMIT_WAIT_TIMEOUT_SECS:-0.3}"
+# Solver batches share memory-heavy DP state, so keep emulation bounded by
+# running one solver at a time. Override explicitly if needed.
+export CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM="${CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM:-1}"
+# The client submits one request at a time and CarbonShift holds each reply
+# until the request's batch is solved, so this timeout is paid by almost every
+# request. Keep it tiny: the client reads the assignment at callback time anyway.
+export SUBMIT_WAIT_TIMEOUT_SECS="${SUBMIT_WAIT_TIMEOUT_SECS:-0.01}"
 export DISPATCHER_POLL_INTERVAL_MS="${DISPATCHER_POLL_INTERVAL_MS:-20}"
+# Replay model runs measured by earlier emulations, cached in
+# tests/emulation/snapshots; export an empty value to execute every request again.
+export EXECUTOR_RUN_CACHE_PATH="${EXECUTOR_RUN_CACHE_PATH-/snapshots/run_cache.sqlite3}"
 # Model weights must already be present in hf-cache for offline mode. Set
 # HF_HUB_OFFLINE=0 explicitly for an initial run that needs to download them.
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"

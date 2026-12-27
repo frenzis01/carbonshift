@@ -37,7 +37,7 @@ use crate::types::{CapacityTier, Flavour, RequestAssignment, get_capacity_multip
 /// All fields together uniquely identify the "progress" made so far:
 /// - `error_sum_bp`     total error in window, multiplied by 100 (integer arith.)
 /// - `error_count`      number of requests counted in that sum (×1000 for int)
-/// - `inc_counts`       per-slot request count delta introduced by this batch
+/// - `inc_counts`       per-candidate-slot count delta introduced by this batch
 ///
 /// `error_count` is stored as `(f64 * 1000) as i64` to avoid f64 in HashMap
 /// keys (f64 doesn't implement `Eq + Hash`).
@@ -156,6 +156,27 @@ fn order_requests_by_effective_deadline<'a>(
     Some(ordered)
 }
 
+/// Return the compact slot range covering all candidates in one ordered batch.
+///
+/// DP states only need occupancy for slots a request in this batch can use;
+/// allocating a vector for the entire service horizon multiplies that cost by
+/// every retained state.
+fn candidate_slot_range(
+    ordered_requests: &[DeadlineOrderedRequest<'_>],
+    current_slot: i32,
+) -> Option<(i32, usize)> {
+    let first_slot = ordered_requests
+        .iter()
+        .map(|item| item.request.arrival_slot.max(current_slot))
+        .min()?;
+    let last_slot = ordered_requests
+        .iter()
+        .map(|item| item.effective_deadline_slot)
+        .max()?;
+    let slot_count = usize::try_from(i64::from(last_slot) - i64::from(first_slot) + 1).ok()?;
+    Some((first_slot, slot_count))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ErrorWindowBaseline {
     /// Sum of errors already present in the profile's active window.
@@ -262,6 +283,11 @@ impl DpSolver {
         ) else {
             return vec![];
         };
+        let Some((state_slot_start, state_slot_count)) =
+            candidate_slot_range(&ordered_requests, input.current_slot)
+        else {
+            return vec![];
+        };
 
         // Copy fixed assignments into an indexed array; state transitions can
         // then price each candidate slot without repeatedly looking up a map.
@@ -284,6 +310,8 @@ impl DpSolver {
         let (warm_assignments, warm_keys) = self.compute_sequential_solution(
             &input,
             &ordered_requests,
+            state_slot_start,
+            state_slot_count,
             &base_counts,
             &tiers,
             initial_error_sum_bp,
@@ -305,7 +333,11 @@ impl DpSolver {
 
         // Each map entry is one distinct feasibility/load state paired with
         // its cheapest path so far. The initial state contains no new work.
-        let init_key = DpStateKey::new(initial_error_sum_bp, initial_error_count, vec![0i64; t]);
+        let init_key = DpStateKey::new(
+            initial_error_sum_bp,
+            initial_error_count,
+            vec![0i64; state_slot_count],
+        );
         let mut dp_prev: HashMap<DpStateKey, (f64, Vec<RequestAssignment>)> = HashMap::new();
         dp_prev.insert(init_key, (0.0, vec![]));
 
@@ -328,12 +360,13 @@ impl DpSolver {
 
                     for slot in earliest_slot..=deadline {
                         let s = slot as usize;
+                        let state_slot = (slot - state_slot_start) as usize;
 
                         let delta_cost = self.incremental_carbon_cost(
                             slot,
                             f_duration,
-                            &base_counts,
-                            &inc_counts,
+                            base_counts[s],
+                            inc_counts[state_slot],
                             &tiers,
                         );
 
@@ -349,7 +382,7 @@ impl DpSolver {
                         }
 
                         let mut new_inc_counts = inc_counts.clone();
-                        new_inc_counts[s] += 1;
+                        new_inc_counts[state_slot] += 1;
 
                         let new_cost = prev_cost + delta_cost;
                         let new_key =
@@ -531,6 +564,8 @@ impl DpSolver {
         &self,
         input: &SolveBatchInput<'_>,
         ordered_requests: &[DeadlineOrderedRequest<'_>],
+        state_slot_start: i32,
+        state_slot_count: usize,
         base_counts: &[i64],
         tiers: &[CapacityTier],
         initial_error_sum_bp: i64,
@@ -538,9 +573,11 @@ impl DpSolver {
         window_start: i32,
         window_end: i32,
     ) -> (Vec<RequestAssignment>, Vec<DpStateKey>) {
-        let t = self.window_size as usize;
-
-        let mut key = DpStateKey::new(initial_error_sum_bp, initial_error_count, vec![0i64; t]);
+        let mut key = DpStateKey::new(
+            initial_error_sum_bp,
+            initial_error_count,
+            vec![0i64; state_slot_count],
+        );
         let mut keys = vec![key.clone()];
         let mut assignments = Vec::new();
 
@@ -567,11 +604,13 @@ impl DpSolver {
 
             for flavour in candidate_flavours {
                 for slot in earliest_slot..=deadline {
+                    let s = slot as usize;
+                    let state_slot = (slot - state_slot_start) as usize;
                     let cost = self.incremental_carbon_cost(
                         slot,
                         flavour.duration,
-                        base_counts,
-                        &key.inc_counts,
+                        base_counts[s],
+                        key.inc_counts[state_slot],
                         tiers,
                     );
 
@@ -620,7 +659,7 @@ impl DpSolver {
             };
 
             {
-                let s = slot as usize;
+                let state_slot = (slot - state_slot_start) as usize;
                 let f_error_bp = (flavour.error * 100.0).round() as i64;
 
                 let mut new_error_sum_bp = key.error_sum_bp;
@@ -632,7 +671,7 @@ impl DpSolver {
                 }
 
                 let mut new_inc = key.inc_counts.clone();
-                new_inc[s] += 1;
+                new_inc[state_slot] += 1;
 
                 key = DpStateKey::new(new_error_sum_bp, new_error_count, new_inc);
                 keys.push(key.clone());
@@ -687,14 +726,14 @@ impl DpSolver {
                 })
                 .expect("at least one flavour");
             let mut best: Option<(f64, i32)> = None;
-            let empty_base = vec![0i64; self.window_size as usize];
 
             for slot in earliest_slot..=deadline {
+                let s = slot as usize;
                 let cost = self.incremental_carbon_cost(
                     slot,
                     fallback_flavour.duration,
-                    &empty_base,
-                    &inc_counts,
+                    0,
+                    inc_counts[s],
                     capacity_tiers,
                 );
                 if best.is_none_or(|(c, _)| cost < c) {
@@ -734,12 +773,12 @@ impl DpSolver {
         &self,
         slot: i32,
         add_duration: f64,
-        base_counts: &[i64],
-        inc_counts: &[i64],
+        base_count: i64,
+        increment_count: i64,
         tiers: &[CapacityTier],
     ) -> f64 {
         let s = slot as usize;
-        let position = base_counts[s] + inc_counts[s] + 1; // 1-indexed position of this request
+        let position = base_count + increment_count + 1; // 1-indexed position of this request
         let mult = get_capacity_multiplier(tiers, position);
         let carbon = self.carbon_forecast[s];
         carbon * mult * add_duration * self.carbon_cost_scale
@@ -835,6 +874,82 @@ mod tests {
             .collect();
 
         assert_eq!(order, vec![(1, 1), (2, 2), (4, 2), (3, 3)]);
+    }
+
+    #[test]
+    fn state_slot_range_covers_candidates_not_the_service_horizon() {
+        let requests = [
+            SolveRequest {
+                request_id: 1,
+                arrival_slot: 7000,
+                deadline_slot: 8000,
+                assignment_deadline_slot: 7005,
+            },
+            SolveRequest {
+                request_id: 2,
+                arrival_slot: 7004,
+                deadline_slot: 8000,
+                assignment_deadline_slot: 7014,
+            },
+        ];
+        let ordered =
+            order_requests_by_effective_deadline(&requests, 7000, 14, 8639, 8640).unwrap();
+
+        assert_eq!(candidate_slot_range(&ordered, 7000), Some((7000, 15)));
+    }
+
+    #[test]
+    fn four_request_dp_batch_handles_full_horizon_with_compact_state() {
+        let horizon = 8640;
+        let solver = DpSolver {
+            flavours: vec![
+                Flavour {
+                    name: "Accurate".to_string(),
+                    error: 0.0,
+                    duration: 30.0,
+                },
+                Flavour {
+                    name: "Balanced".to_string(),
+                    error: 50.0,
+                    duration: 20.0,
+                },
+                Flavour {
+                    name: "Fast".to_string(),
+                    error: 100.0,
+                    duration: 10.0,
+                },
+            ],
+            carbon_forecast: vec![100.0; horizon],
+            window_size: horizon as i32,
+            pruning: "none".to_string(),
+            pruning_k: 3500,
+            timeout: 30.0,
+            carbon_cost_scale: 1.0 / 3600.0,
+        };
+        let requests: Vec<_> = (0..4)
+            .map(|request_id| SolveRequest {
+                request_id,
+                arrival_slot: 100,
+                deadline_slot: 114,
+                assignment_deadline_slot: 114,
+            })
+            .collect();
+        let tiers = no_tiers();
+        let baseline_slot_counts = HashMap::new();
+        let assignments = solver.solve_batch(SolveBatchInput {
+            requests: &requests,
+            current_slot: 100,
+            capacity_multiplier: 1.0,
+            capacity_tiers: &tiers,
+            baseline_slot_counts: &baseline_slot_counts,
+            error_window_baseline: ErrorWindowBaseline::default(),
+            max_error_threshold: Some(100.0),
+            error_window_past: 0,
+            error_window_future: 14,
+            forecast_max_slot: Some(horizon as i32 - 1),
+        });
+
+        assert_eq!(assignments.len(), requests.len());
     }
 
     #[test]
@@ -988,7 +1103,7 @@ mod tests {
             carbon_cost_scale: 1.0 / 3600.0,
         };
         // First request is at position 1 → tier 1 (mult=1.0): cost = 40 * 1.0 * 60/3600
-        let cost_first = solver.incremental_carbon_cost(0, 60.0, &[0; 5], &[0; 5], &tiers);
+        let cost_first = solver.incremental_carbon_cost(0, 60.0, 0, 0, &tiers);
         assert!(
             (cost_first - 40.0 * 1.0 * 60.0 / 3600.0).abs() < 1e-9,
             "cost_first={cost_first}"
@@ -996,7 +1111,7 @@ mod tests {
 
         // Second request is at position 2 → tier 2 (mult=2.0): cost = 40 * 2.0 * 60/3600
         // Previous request is NOT repriced — this is the per-request model.
-        let cost_second = solver.incremental_carbon_cost(0, 60.0, &[0; 5], &[1; 5], &tiers);
+        let cost_second = solver.incremental_carbon_cost(0, 60.0, 0, 1, &tiers);
         let expected_second = 40.0 * 2.0 * 60.0 / 3600.0;
         assert!(
             (cost_second - expected_second).abs() < 1e-9,
@@ -1053,9 +1168,7 @@ mod tests {
             60.0 * 5.0 * 30.0 * scale, // position 5 (crosses tier)
         ];
         for (i, &expected) in expected_costs.iter().enumerate() {
-            let mut inc_counts = vec![0i64; 5];
-            inc_counts[0] = i as i64; // i requests already placed at slot 0
-            let cost = solver.incremental_carbon_cost(0, 30.0, &[0; 5], &inc_counts, &tiers);
+            let cost = solver.incremental_carbon_cost(0, 30.0, 0, i as i64, &tiers);
             assert!(
                 (cost - expected).abs() < 1e-9,
                 "position={}: cost={cost}, expected={expected}",

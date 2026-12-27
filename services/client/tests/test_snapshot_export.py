@@ -79,6 +79,10 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
                 "task": "ner",
                 "summary": {
                     "completed": 3,
+                    "by_task_flavour": {
+                        "ner/Accurate": {"completed": 1, "baseline_execution_time_sec": {"avg": 9.0}},
+                        "ner/Fast": {"completed": 2, "baseline_execution_time_sec": {"avg": 0.5}},
+                    },
                     "scheduler": {
                         "solver_strategy": "2f_replan",
                         "configured_batch_size": 4,
@@ -148,6 +152,7 @@ def test_shared_exporter_writes_matching_profile_views_and_client_summaries(
     assert snapshot["total_elapsed_seconds"] == 123.5
     assert snapshot["total_run_elapsed_seconds"] == 456.5
     assert summary["cumulative_executor_time_sec"] == 15.0
+    assert summary["cumulative_accurate_shadow_time_sec"] == 1.0
     assert summary["threshold_position"] == 0.75
     assert summary["final_global_error_avg"] == 8.5
     assert summary["final_error_count"] == 5

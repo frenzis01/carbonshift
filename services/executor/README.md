@@ -59,6 +59,7 @@ All environment variables are optional:
 | `TZ` | `UTC` in Compose | Shared timezone for display; `execute_at` instants are always sent in UTC. |
 | `EXECUTOR_SLOT_MINUTES` | `60` | Manual-clock time-slot duration; must match `PROVIDER_SLOT_MINUTES` and `SLOT_DURATION_SECONDS / 60` in CarbonShift. |
 | `EXECUTOR_COMPUTE_QUALITY_BASELINE` | `1` | When enabled, requests using a flavour other than `accurate` also run an Accurate-flavour shadow pass on the same input. This supplies measured `baseline_execution_time_sec`/`baseline_model` and a comparison `quality_score` when no `reference*` is provided. It roughly doubles inference work per request; disable it (`0`) for large-scale tests that do not need quality or timing comparisons. |
+| `EXECUTOR_RUN_CACHE_PATH` | empty (off) | SQLite file caching model runs of every flavour (assigned or shadow), keyed by model and input. A hit returns the stored output, confidence and originally measured execution time without running the model. The emulation launcher enables it at `tests/emulation/snapshots/run_cache.sqlite3`; delete the file after changing hardware or inference code. Calibration ignores it. |
 
 Flavour durations and executor measurements are expressed in seconds: definitions use `duration_sec`, and results use `execution_time_sec` and `baseline_execution_time_sec`. Inference may take fractions of a second; CarbonShift stores those values without converting them to milliseconds.
 

@@ -672,39 +672,40 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    if not args.force:
+    if args.force and not args.dry_run:
+        existing = {}
+    else:
         try:
             existing = _existing_seed_runs(SNAPSHOTS_DIR, planned_seeds)
         except ValueError as exc:
             parser.error(str(exc))
-        if existing and not args.skip and not args.dry_run:
-            collisions = "; ".join(
-                f"E{experiment_id} seed={planned_seeds[experiment_id]} "
-                f"({paths[0].relative_to(SNAPSHOTS_DIR)})"
-                for experiment_id, paths in sorted(existing.items())
-            )
-            parser.error(
-                "matching experiment/seed summaries already exist: "
-                f"{collisions}. Use --skip to continue with the others or --force to rerun."
-            )
-        if existing and args.dry_run and not args.skip:
+    if existing and not args.skip and not args.force:
+        collisions = "; ".join(
+            f"E{experiment_id} seed={planned_seeds[experiment_id]} "
+            f"({paths[0].relative_to(SNAPSHOTS_DIR)})"
+            for experiment_id, paths in sorted(existing.items())
+        )
+        parser.error(
+            "matching experiment/seed summaries already exist: "
+            f"{collisions}. Use --skip to continue with the others or --force to rerun."
+        )
+    if args.skip:
+        for experiment_id, paths in sorted(existing.items()):
             print(
-                "Dry run: existing matching summaries do not block preview; "
-                "an actual run requires --skip or --force."
+                f"Skipping {experiment_id} seed={planned_seeds[experiment_id]} "
+                f"(already saved: {paths[0].relative_to(SNAPSHOTS_DIR)})"
             )
-        if args.skip:
-            for experiment_id, paths in sorted(existing.items()):
-                print(
-                    f"Skipping {experiment_id} seed={planned_seeds[experiment_id]} "
-                    f"(already saved: {paths[0].relative_to(SNAPSHOTS_DIR)})"
-                )
-            selected = [
-                experiment_id
-                for experiment_id in selected
-                if experiment_id not in existing
-            ]
-    else:
-        existing = {}
+        selected = [
+            experiment_id
+            for experiment_id in selected
+            if experiment_id not in existing
+        ]
+    elif args.dry_run and args.force:
+        for experiment_id, paths in sorted(existing.items()):
+            print(
+                f"Force preview: E{experiment_id} seed={planned_seeds[experiment_id]} "
+                f"already saved at {paths[0].relative_to(SNAPSHOTS_DIR)}"
+            )
 
     if not selected:
         print("No experiments to run.")

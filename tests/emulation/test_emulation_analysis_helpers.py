@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from emulation_analysis_helpers import (
     average_repeated_runs,
+    comparison_dataframe,
     load_averaged_emulation_data,
     plot_emulation_comparison,
     summary_run_id,
@@ -288,13 +289,24 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
         })
         rows.append(row)
 
-    figure = plot_emulation_comparison(pd.DataFrame(rows))
+    figure = plot_emulation_comparison(
+        pd.DataFrame(rows),
+        title="Emulation comparison",
+        group_spacing=1.5,
+    )
     try:
         assert len(figure.axes) == 1
         axis = figure.axes[0]
         assert len(axis.patches) == 12
         assert max(patch.get_width() for patch in axis.patches) < 0.15
-        assert all(patch.get_linewidth() == 0 for patch in axis.patches)
+        assert [
+            patch.get_linewidth() for patch in axis.patches
+        ] == [0.0, 0.0, 0.6, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert [(patch.get_hatch() or "") for patch in axis.patches] == [
+            "", "", "/", "/", "", "", "", "", "", "", "", "",
+        ]
+        assert axis.patches[2].get_hatch_linewidth() == 2.0
+        assert axis.patches[3].get_hatch_linewidth() == 2.0
         errorbars = [container for container in axis.containers if hasattr(container, "lines")]
         assert len(errorbars) == 6
         assert all(not container.lines[1] for container in errorbars)
@@ -317,6 +329,7 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
         second_test = sorted(center for center in centers if center >= 0.5)
         assert len(first_test) == len(second_test) == 6
         assert max(first_test) < min(second_test)
+        assert (sum(second_test) / len(second_test)) - (sum(first_test) / len(first_test)) == pytest.approx(1.5)
         assert figure.axes[0].patches[4].get_height() == pytest.approx(10.0)
         assert figure.axes[0].patches[6].get_height() == pytest.approx(20.0)
         assert figure.axes[0].patches[8].get_height() == pytest.approx(40.0)
@@ -362,3 +375,49 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
         ]
     finally:
         plt.close(figure)
+
+
+def test_comparison_dataframe_matches_plot_labels_and_units():
+    data = pd.DataFrame([
+        {
+            "run_id": "E32",
+            "learn": True,
+            "solver_strategy": "dp",
+            "tasks": "text_generation, question_answering, ner",
+            "threshold_position": 0.4,
+            "configured_batch_size": 4,
+            "final_global_error_avg_mean": 12.5,
+            "carbon_saving_pct_mean": 22.0,
+            "actual_carbon_saving_pct_mean": 19.0,
+            "cumulative_solver_time_ms_mean": 2500.0,
+            "cumulative_executor_time_sec_mean": 40.0,
+            "total_elapsed_seconds_mean": 80.0,
+        },
+        {
+            "run_id": "E31",
+            "learn": False,
+            "solver_strategy": "2f",
+            "tasks": "ner",
+            "threshold_position": 0.75,
+            "configured_batch_size": 8,
+            "final_global_error_avg_mean": 10.0,
+            "carbon_saving_pct_mean": 30.0,
+            "actual_carbon_saving_pct_mean": 28.0,
+            "cumulative_solver_time_ms_mean": 125.0,
+            "cumulative_executor_time_sec_mean": 20.0,
+            "total_elapsed_seconds_mean": 30.0,
+        },
+    ])
+
+    table = comparison_dataframe(data)
+
+    assert table.loc[0, "X-axis label"] == "E32\nDP\nTEXT, QA, NER\nq=0.4"
+    assert table.loc[1, "X-axis label"] == "E31\n2F\nNER\nq=0.75\nlearn OFF"
+    assert table.loc[0, "Learning"] == "ON"
+    assert table.loc[1, "Learning"] == "OFF"
+    assert table.loc[0, "Solver time"] == "2.50 s"
+    assert table.loc[1, "Solver time"] == "125.0 ms"
+    assert table.loc[0, "Batch size"] == 4
+    assert table.loc[0, "Forecast saving (%)"] == 22.0
+    assert table.loc[0, "Actual saving (%)"] == 19.0
+    assert table.loc[0, "Elapsed time (s)"] == 80.0

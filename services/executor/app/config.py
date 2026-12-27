@@ -94,6 +94,13 @@ class Settings:
     # Roughly doubles executor compute per request — disable for large-scale
     # runs that only care about actual scheduling/carbon behavior.
     compute_quality_baseline: bool = os.environ.get("EXECUTOR_COMPUTE_QUALITY_BASELINE", "1") == "1"
+    # SQLite file that caches model runs across emulations (see run_cache.py).
+    # Empty disables it, the default, so results are only replayed when a run
+    # explicitly asks for it.
+    run_cache_path: str = os.environ.get("EXECUTOR_RUN_CACHE_PATH", "")
+    # Host user that should own that file, shared with the snapshot writers.
+    run_cache_owner_uid: str = os.environ.get("SNAPSHOT_OWNER_UID", "")
+    run_cache_owner_gid: str = os.environ.get("SNAPSHOT_OWNER_GID", "")
 
 
 settings = Settings()

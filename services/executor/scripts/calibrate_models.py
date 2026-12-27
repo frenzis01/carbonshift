@@ -44,8 +44,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 CLIENT_DIR = Path(__file__).resolve().parent.parent.parent / "client"
 DEFAULT_OUTPUT = CLIENT_DIR / "model_stats.json"
 
-from app.config import ALL_FLAVOURS, ALL_TASKS, ERROR_SEMANTICS, Flavour, Task, resolve_model  # noqa: E402
+from app.config import ALL_FLAVOURS, ALL_TASKS, ERROR_SEMANTICS, Flavour, Task, resolve_model, settings  # noqa: E402
 from app.inference import run_task  # noqa: E402
+
+# Calibration measures real durations, so it must never replay cached runs.
+settings.run_cache_path = ""
 
 
 def _load_examples(task: str, count: int, seed: int, source: str) -> list[dict]:

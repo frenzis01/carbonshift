@@ -43,6 +43,26 @@ impl DpAlgorithm {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{DpAlgorithm, DpAlgorithmConfig};
+
+    #[test]
+    fn pruning_remains_disabled_below_the_configured_batch_minimum() {
+        let algorithm = DpAlgorithm {
+            config: DpAlgorithmConfig {
+                pruning_method: "beam".to_owned(),
+                pruning_min_batch_size: 6,
+                pruning_k: 3500,
+                timeout_secs: 30.0,
+            },
+        };
+
+        assert_eq!(algorithm.effective_pruning(4), "none");
+        assert_eq!(algorithm.effective_pruning(6), "beam");
+    }
+}
+
 impl SolverAlgorithm for DpAlgorithm {
     type State = ();
     type Delta = ();

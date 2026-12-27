@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from . import run_cache
 from .config import Flavour, Task, resolve_model, settings
 
 logger = logging.getLogger("executor.inference")
@@ -254,6 +255,17 @@ def _compare_outputs(task: str, task_input: dict[str, Any], primary_output: dict
     return None
 
 
+def _run_cached(task: str, flavour: str, task_input: dict[str, Any]) -> dict[str, Any]:
+    """`_run_single`, replayed from `run_cache` when enabled and already measured."""
+    if not settings.run_cache_path:
+        return _run_single(task, flavour, task_input)
+    run = run_cache.lookup(resolve_model(task, flavour)[1], task_input)
+    if run is None:
+        run = _run_single(task, flavour, task_input)
+        run_cache.store(task_input, run)
+    return run
+
+
 def run_task(task: str, flavour: str, task_input: dict[str, Any]) -> dict[str, Any]:
     """Runs the model configured for `(task, flavour)`.
 
@@ -296,7 +308,7 @@ def run_task(task: str, flavour: str, task_input: dict[str, Any]) -> dict[str, A
     `EXECUTOR_COMPUTE_QUALITY_BASELINE=0` for large-scale runs where the
     extra Accurate-flavour pass per request isn't worth the added compute).
     """
-    primary = _run_single(task, flavour, task_input)
+    primary = _run_cached(task, flavour, task_input)
     quality_score = _reference_quality_score(task, task_input, primary["output"])
 
     baseline_execution_time_sec: float | None = None
@@ -306,7 +318,7 @@ def run_task(task: str, flavour: str, task_input: dict[str, Any]) -> dict[str, A
         baseline_execution_time_sec = primary["execution_time_sec"]
         baseline_model = primary["model"]
     elif settings.compute_quality_baseline:
-        accurate = _run_single(task, Flavour.ACCURATE, task_input)
+        accurate = _run_cached(task, Flavour.ACCURATE, task_input)
         baseline_execution_time_sec = accurate["execution_time_sec"]
         baseline_model = accurate["model"]
         accurate_confidence = accurate["confidence"]

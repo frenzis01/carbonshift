@@ -51,6 +51,9 @@
 //! - `CARBONSHIFT_BATCH_SIZE` (default `4`): number of new requests that
 //!   normally triggers a full batch; slot-close flushes may solve smaller
 //!   batches, while replanning may make a solver input larger.
+//! - `CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM` (default `12`): maximum
+//!   number of simultaneous solver workers. Emulation sets this to `1` by
+//!   default to avoid multiplying DP's per-batch memory use.
 //! - `DISPATCHER_POLL_INTERVAL_MS` (default `200`): how often the dispatcher
 //!   checks for assignments ready to send to the executor; lower it (e.g.
 //!   `20`) for snappier emulation tests.
@@ -100,6 +103,22 @@ fn configure_solver_strategy(cfg: &mut Config, requested: &str) {
     cfg.solver.validate_replan().unwrap_or_else(|error| {
         panic!("invalid CARBONSHIFT_SOLVER_STRATEGY={requested:?}: {error}")
     });
+}
+
+fn configure_solver_parallelism(cfg: &mut Config, requested: Option<&str>) {
+    let Some(requested) = requested else {
+        return;
+    };
+    let parallelism = requested.parse::<usize>().unwrap_or_else(|error| {
+        panic!("CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM must be a positive integer: {error}")
+    });
+    if parallelism == 0 {
+        panic!("CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM must be greater than zero");
+    }
+    if cfg.solver.replan_future_assignments && parallelism != 1 {
+        panic!("CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM must be 1 when using 2f_replan");
+    }
+    cfg.solver.max_batch_solver_parallelism = parallelism;
 }
 
 fn provider_epoch() -> SystemTime {
@@ -163,6 +182,10 @@ async fn main() {
     cfg.logging.enable_progress_display = false;
     cfg.logging.enable_solver_logging = env_or("CARBONSHIFT_ENABLE_SOLVER_LOGGING", "0") == "1";
     configure_solver_strategy(&mut cfg, &requested_solver_strategy);
+    configure_solver_parallelism(
+        &mut cfg,
+        env_secret("CARBONSHIFT_MAX_BATCH_SOLVER_PARALLELISM").as_deref(),
+    );
     cfg.solver.batch_size = env_or("CARBONSHIFT_BATCH_SIZE", "4")
         .parse()
         .expect("CARBONSHIFT_BATCH_SIZE must be a positive integer");
@@ -353,7 +376,7 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use super::configure_solver_strategy;
+    use super::{configure_solver_parallelism, configure_solver_strategy};
     use carbonshift_rs::engine::config::Config;
     use carbonshift_rs::engine::metrics_logger::MetricsLogger;
     use carbonshift_rs::engine::scheduler::BatchScheduler;
@@ -391,6 +414,24 @@ mod tests {
         assert_eq!(config.solver.solver_strategy, "2f");
         assert!(!config.solver.replan_future_assignments);
         assert_eq!(config.solver.max_batch_solver_parallelism, 12);
+    }
+
+    #[test]
+    fn solver_parallelism_can_be_overridden_without_changing_the_default() {
+        let mut config = Config::default();
+        configure_solver_parallelism(&mut config, None);
+        assert_eq!(config.solver.max_batch_solver_parallelism, 12);
+
+        configure_solver_parallelism(&mut config, Some("1"));
+        assert_eq!(config.solver.max_batch_solver_parallelism, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "must be 1 when using 2f_replan")]
+    fn replan_rejects_parallel_worker_overrides() {
+        let mut config = Config::default();
+        configure_solver_strategy(&mut config, "2f_replan");
+        configure_solver_parallelism(&mut config, Some("2"));
     }
 
     #[test]

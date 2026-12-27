@@ -31,6 +31,7 @@ _AVERAGE_METRICS = (
     "execution_time_sec_avg",
     "baseline_execution_time_sec_avg",
     "cumulative_executor_time_sec",
+    "cumulative_accurate_shadow_time_sec",
     "actual_error_pct_avg",
     "final_global_error_avg",
     "final_error_count",
@@ -209,6 +210,7 @@ def aggregate_clients(
     solver_strategy: str | None = None,
     configured_batch_size: int | None = None,
     total_elapsed_seconds: float | None = None,
+    cumulative_accurate_shadow_time_sec: float | None = None,
     threshold_position: float | None = None,
     final_global_error_avg: float | None = None,
     final_error_count: float | None = None,
@@ -284,6 +286,7 @@ def aggregate_clients(
             overalls, "baseline_execution_time_sec", "completed"
         ),
         "cumulative_executor_time_sec": cumulative_executor_time_sec,
+        "cumulative_accurate_shadow_time_sec": cumulative_accurate_shadow_time_sec,
         "actual_error_pct_avg": _weighted_average(overalls, "actual_error_pct_avg", "completed"),
         "confidence_avg": _weighted_average(overalls, "confidence", "completed"),
         "quality_score_avg": _weighted_average(overalls, "quality_score", "completed"),
@@ -661,6 +664,9 @@ def load_averaged_emulation_data(
             solver_strategy=solver_strategy,
             configured_batch_size=configured_batch_size,
             total_elapsed_seconds=_number(summary.get("total_elapsed_seconds")),
+            cumulative_accurate_shadow_time_sec=_number(
+                summary.get("cumulative_accurate_shadow_time_sec")
+            ),
             threshold_position=_number(summary.get("threshold_position")),
             final_global_error_avg=final_global_error_avg,
             final_error_count=final_error_count,
@@ -758,10 +764,104 @@ def metric_label(column: str) -> str:
     return labels.get(column, column.replace("_", " ").title())
 
 
-def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
-    """Show slim grouped bars with independent metric scaling and value labels."""
+_SOLVER_ALIASES = {
+    "2f": "2F",
+    "2f_replan": "2F_REP",
+    "dp": "DP",
+    "bandit": "Bandit",
+}
+_TASK_ALIASES = {
+    "text_generation": "TEXT",
+    "question_answering": "QA",
+    "ner": "NER",
+}
+
+
+def _comparison_label_details(row: pd.Series) -> dict[str, str]:
+    run_id = row.get("run_id")
+    solver = row.get("solver_strategy")
+    tasks = row.get("tasks")
+    quantile = _number(row.get("threshold_position"))
+    solver_text = str(solver) if pd.notna(solver) else "solver unknown"
+    solver_text = _SOLVER_ALIASES.get(solver_text.casefold(), solver_text)
+    tasks_text = (
+        ", ".join(
+            _TASK_ALIASES.get(task.strip().casefold(), task.strip())
+            for task in str(tasks).split(",")
+        )
+        if pd.notna(tasks)
+        else "tasks unknown"
+    )
+    run_text = str(run_id) if pd.notna(run_id) else "unknown"
+    quantile_text = f"q={quantile:g}" if quantile is not None else "q=unknown"
+    label_parts = [run_text, solver_text, tasks_text, quantile_text]
+    learn = row.get("learn", False)
+    if "learn" in row.index and pd.notna(learn) and not bool(learn):
+        label_parts.append("learn OFF")
+    return {
+        "run_id": run_text,
+        "solver": solver_text,
+        "tasks": tasks_text,
+        "threshold": quantile_text,
+        "label": "\n".join(label_parts),
+    }
+
+
+def comparison_dataframe(averaged_runs: pd.DataFrame) -> pd.DataFrame:
+    """Return the plotted metrics and exact x-axis label in readable columns."""
+    rows = []
+    for _, row in averaged_runs.reset_index(drop=True).iterrows():
+        details = _comparison_label_details(row)
+        solver_ms = _number(row.get("cumulative_solver_time_ms_mean"))
+        solver_time = None
+        if solver_ms is not None:
+            solver_time = (
+                f"{solver_ms / 1000.0:.2f} s"
+                if str(row.get("solver_strategy", "")).casefold() == "dp"
+                else f"{solver_ms:.1f} ms"
+            )
+        rows.append({
+            "X-axis label": details["label"],
+            "Run ID": details["run_id"],
+            "Tasks": details["tasks"],
+            "Solver": details["solver"],
+            "Learning": "ON" if bool(row.get("learn", False)) else "OFF",
+            "Threshold q": _number(row.get("threshold_position")),
+            "Final error (%)": _number(row.get("final_global_error_avg_mean")),
+            "Forecast saving (%)": _number(row.get("carbon_saving_pct_mean")),
+            "Actual saving (%)": _number(row.get("actual_carbon_saving_pct_mean")),
+            "Solver time": solver_time,
+            "Executor time (s)": _number(row.get("cumulative_executor_time_sec_mean")),
+            "Elapsed time (s)": _number(row.get("total_elapsed_seconds_mean")),
+            "Batch size": row.get("configured_batch_size"),
+        })
+    return pd.DataFrame(rows, columns=[
+        "X-axis label",
+        "Run ID",
+        "Tasks",
+        "Solver",
+        "Learning",
+        "Threshold q",
+        "Final error (%)",
+        "Forecast saving (%)",
+        "Actual saving (%)",
+        "Solver time",
+        "Executor time (s)",
+        "Elapsed time (s)",
+        "Batch size",
+    ])
+
+
+def plot_emulation_comparison(
+    averaged_runs: pd.DataFrame,
+    title: str = "Emulation Comparison",
+    group_spacing: float = 1.25,
+) -> plt.Figure:
+    """Plot grouped bars; raise `group_spacing` to separate test groups further."""
     if averaged_runs.empty:
         raise ValueError("No experiment IDs have enough repeated runs to plot")
+    if not math.isfinite(group_spacing) or group_spacing <= 0:
+        raise ValueError("group_spacing must be finite and greater than zero")
 
     metrics = (
         ("actual_carbon_saving_pct", "Actual carbon saving (%)", "%", "#2E7D32"),
@@ -773,46 +873,11 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
             "#1976D2",
         ),
         ("cumulative_executor_time_sec", "Cumulative executor time (s)", "s", "#8B008B"),
-        ("total_elapsed_seconds", "Total elapsed time (s)", "s", "#4527A0"),
+        # ("total_elapsed_seconds", "Total elapsed time (s)", "s", "#4527A0"),
         ("final_global_error_avg", "Final error (%)", "%", "#C62828"),
     )
     data = averaged_runs.reset_index(drop=True)
-    solver_aliases = {
-        "2f": "2F",
-        "2f_replan": "2F_REP",
-        "dp": "DP",
-        "bandit": "Bandit",
-    }
-    task_aliases = {
-        "text_generation": "TEXT",
-        "question_answering": "QA",
-        "ner": "NER",
-    }
-    labels = []
-    for _, row in data.iterrows():
-        run_id = row.get("run_id")
-        solver = row.get("solver_strategy")
-        tasks = row.get("tasks")
-        quantile = row.get("threshold_position")
-        solver_text = str(solver) if pd.notna(solver) else "solver unknown"
-        solver_text = solver_aliases.get(solver_text.casefold(), solver_text)
-        tasks_text = (
-            ", ".join(
-                task_aliases.get(task.strip().casefold(), task.strip())
-                for task in str(tasks).split(",")
-            )
-            if pd.notna(tasks)
-            else "tasks unknown"
-        )
-        label_parts = [
-            str(run_id) if pd.notna(run_id) else "unknown",
-            solver_text,
-            tasks_text,
-            f"q={quantile:g}" if isinstance(quantile, (int, float)) else "q=unknown",
-        ]
-        if "learn" in data.columns and not bool(row.get("learn", False)):
-            label_parts.append("learn OFF")
-        labels.append("\n".join(label_parts))
+    labels = [_comparison_label_details(row)["label"] for _, row in data.iterrows()]
 
     solver_values_ms = pd.to_numeric(
         data["cumulative_solver_time_ms_mean"], errors="coerce"
@@ -847,17 +912,32 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
 
     figure_height = max(11.0, 8.0 + max(map(len, labels), default=0) * 0.05)
     fig, ax = plt.subplots(
-        figsize=(max(15.0, len(data) * 1.25), figure_height),
+        figsize=(max(15.0, len(data) * group_spacing * 1.25), figure_height),
         dpi=180,
     )
-    group_positions = list(range(len(data)))
+    group_positions = [index * group_spacing for index in range(len(data))]
     bar_width = 0.11
     group_span = 0.13
     plotted_values: list[pd.Series] = []
     legend_handles = []
 
     for metric_index, (metric, description, unit, color) in enumerate(metrics):
-        legend_handles.append(Patch(facecolor=color, label=description))
+        hatched = metric == "carbon_saving_pct"
+        # One hatch symbol leaves wide green lanes between the white strokes.
+        hatch = "/" if hatched else None
+        hatch_linewidth = 6.0
+        bar_edgecolor = "#FFFFFF" if hatched else color
+        bar_linewidth = 0.6 if hatched else 0.0
+        legend_handle = Patch(
+            facecolor=color,
+            edgecolor=bar_edgecolor,
+            linewidth=bar_linewidth,
+            hatch=hatch,
+            label=description,
+        )
+        if hatched:
+            legend_handle.set_hatch_linewidth(hatch_linewidth)
+        legend_handles.append(legend_handle)
         mean_column = f"{metric}_mean"
         std_column = f"{metric}_std"
         if mean_column not in data:
@@ -906,7 +986,7 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
         ]
         scaled = scaled_values[valid]
         scaled_errors = scaled_errors[valid]
-        ax.bar(
+        bars = ax.bar(
             positions,
             scaled,
             width=bar_width,
@@ -914,9 +994,13 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
             capsize=0,
             error_kw={"ecolor": color, "elinewidth": 0.7},
             color=color,
-            edgecolor=color,
-            linewidth=0,
+            edgecolor=bar_edgecolor,
+            linewidth=bar_linewidth,
+            hatch=hatch,
         )
+        if hatched:
+            for bar in bars:
+                bar.set_hatch_linewidth(hatch_linewidth)
         plotted_values.extend((scaled - scaled_errors, scaled + scaled_errors))
         for index, position, value, error in zip(
             values[valid].index, positions, values[valid], scaled_errors
@@ -947,7 +1031,7 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
     lower = min(0.0, float(bounds.min())) - 8.0
     upper = max(100.0, float(bounds.max())) + 20.0
     ax.set_ylim(lower, upper)
-    ax.set_xlim(-0.6, len(data) - 0.4)
+    ax.set_xlim(group_positions[0] - 0.6, group_positions[-1] + 0.6)
     ax.set_xticks(group_positions, labels, rotation=0, ha="center", fontsize=8)
     ax.set_ylabel(
         "Relative height (seconds share a scale; non-DP solver milliseconds use a separate scale)"
@@ -964,7 +1048,7 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
         fontsize=8,
     )
     fig.suptitle(
-        "Emulation comparison across tests",
+        title,
         weight="bold",
         y=0.995,
     )
@@ -974,6 +1058,7 @@ def plot_emulation_comparison(averaged_runs: pd.DataFrame) -> plt.Figure:
 
 __all__ = [
     "average_repeated_runs",
+    "comparison_dataframe",
     "discover_summary_files",
     "load_averaged_emulation_data",
     "metric_label",

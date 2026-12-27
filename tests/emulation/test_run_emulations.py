@@ -158,20 +158,32 @@ def test_duplicate_seed_stops_before_subprocess_unless_skip_or_force(
     assert executed[0][executed[0].index("--seed") + 1] == "27"
 
 
-def test_dry_run_can_preview_a_seed_that_already_exists(tmp_path, monkeypatch, capsys):
+def test_dry_run_requires_skip_or_force_for_matching_summaries(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     (tmp_path / "E10_seed27_summary.json").write_text(
         json.dumps({"run_id": "E10", "seed": 27}),
         encoding="utf-8",
     )
 
-    assert run_emulations.main(["10", "--dry-run"]) == 0
-    output = capsys.readouterr().out
-    assert "existing matching summaries do not block preview" in output
-    assert "--seed 27" in output
+    try:
+        run_emulations.main(["10", "--dry-run"])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("dry-run duplicate should require --skip or --force")
+    assert "E10 seed=27" in capsys.readouterr().err
+
+    assert run_emulations.main(["10", "--dry-run", "--skip"]) == 0
+    assert "Skipping 10 seed=27" in capsys.readouterr().out
+
+    assert run_emulations.main(["10", "--dry-run", "--force"]) == 0
+    forced_output = capsys.readouterr().out
+    assert "Force preview: E10 seed=27" in forced_output
+    assert "--seed 27" in forced_output
 
 
-def test_wave_and_capacity_settings_are_overridable_from_catalogue_cli(capsys):
+def test_wave_and_capacity_settings_are_overridable_from_catalogue_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     assert run_emulations.main([
         "30",
         "--carbon-request-alignment", "phase-opposition",
@@ -212,7 +224,8 @@ def test_estimate_learning_is_disabled_for_learning_disabled_variants():
     )
 
 
-def test_dry_run_reports_test_14_with_learning_disabled(capsys):
+def test_dry_run_reports_test_14_with_learning_disabled(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     assert run_emulations.main(["14", "--dry-run"]) == 0
 
     output = capsys.readouterr().out
@@ -220,7 +233,8 @@ def test_dry_run_reports_test_14_with_learning_disabled(capsys):
     assert "--learn-estimates" not in output
 
 
-def test_dry_run_can_select_only_requested_experiments(capsys, monkeypatch):
+def test_dry_run_can_select_only_requested_experiments(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     monkeypatch.setattr(
         run_emulations.subprocess,
         "run",
@@ -239,7 +253,8 @@ def test_dry_run_can_select_only_requested_experiments(capsys, monkeypatch):
     assert "E33" in output
 
 
-def test_threshold_position_can_be_overridden_for_catalogue_runs(capsys):
+def test_threshold_position_can_be_overridden_for_catalogue_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     assert run_emulations.main(["10", "--threshold-position", "0.75", "--dry-run"]) == 0
 
     output = capsys.readouterr().out
@@ -256,12 +271,14 @@ def test_experiment_specific_threshold_position_overrides_common_default(monkeyp
     assert run_emulations._threshold_position_for("10", 0.6) == 0.6
 
 
-def test_no_ids_dry_runs_the_entire_catalogue(capsys):
+def test_no_ids_dry_runs_the_entire_catalogue(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_emulations, "SNAPSHOTS_DIR", tmp_path)
     assert run_emulations.main(["--dry-run"]) == 0
 
     output = capsys.readouterr().out
-    assert "[1/24] 00:" in output
-    assert "[24/24] 35:" in output
+    assert f"[1/{len(run_emulations.EXPERIMENTS)}] 00:" in output
+    last_id = next(reversed(run_emulations.EXPERIMENTS))
+    assert f"[{len(run_emulations.EXPERIMENTS)}/{len(run_emulations.EXPERIMENTS)}] {last_id}:" in output
 
 
 def test_selected_experiments_run_in_order_and_failures_do_not_skip_later_rows(
