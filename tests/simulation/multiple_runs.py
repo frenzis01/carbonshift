@@ -31,7 +31,7 @@ For every grid point the script:
   1. loads `battery_config.json`
   2. overwrites it with the phase's content, input pattern, and knob values
   3. saves it back to `battery_config.json`
-  4. invokes `python tests/battery/run_battery.py`
+  4. invokes `python tests/simulation/run_battery.py`
 
 `EXTRA_SLOTS_2F` adds request slots only when the selected phase includes
 `2f`, `2f_replan`, or `offline_2f`. The scenario's `trim_after_slots` keeps
@@ -57,18 +57,18 @@ are left untouched.
 
 Named experiments (see experiments.py) can be applied on top of everything
 above without editing any constant:
-    python tests/battery/multiple_runs.py --list
-    python tests/battery/multiple_runs.py --test 21 --dry-run   # show, write nothing
-    python tests/battery/multiple_runs.py --test 21             # run it
-    python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
-    python tests/battery/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
+    python tests/simulation/multiple_runs.py --list
+    python tests/simulation/multiple_runs.py --test 21 --dry-run   # show, write nothing
+    python tests/simulation/multiple_runs.py --test 21             # run it
+    python tests/simulation/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+    python tests/simulation/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
 `--dry-run` prints the elected settings and writes the config each run would
 use to a temporary folder outside the repository; `battery_config.json` is not
 touched. A summary of the key settings is always printed before running.
 
 Usage (from the repository root):
-    python tests/battery/multiple_runs.py
-    python tests/battery/multiple_runs.py --phase dp 2f aco offline   # subset
+    python tests/simulation/multiple_runs.py
+    python tests/simulation/multiple_runs.py --phase dp 2f aco offline   # subset
 """
 from __future__ import annotations
 

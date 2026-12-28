@@ -1,10 +1,10 @@
 # Dockerfile per eseguire multiple_runs.py con il backend Rust nshift.
 #
 # Build:
-#   docker build -t carbonshift-battery -f tests/battery/Dockerfile .
+#   docker build -t carbonshift-battery -f tests/simulation/Dockerfile .
 #
 # Run (monta la cartella results per persistere gli output):
-#   docker run --rm -v "$(pwd)/tests/battery/results:/app/tests/battery/results" carbonshift-battery
+#   docker run --rm -v "$(pwd)/tests/simulation/results:/app/tests/simulation/results" carbonshift-battery
 
 # ─── stage 1: build del binario Rust nshift ───────────────────────────────────
 FROM rust:1.86-slim-bookworm AS rust-builder
@@ -44,4 +44,4 @@ COPY --from=rust-builder /build/target/release/nshift /app/rust/target/release/n
 WORKDIR /app
 
 # Comando di default: esegue la griglia di run definita in multiple_runs.py.
-CMD ["python", "tests/battery/multiple_runs.py"]
+CMD ["python", "tests/simulation/multiple_runs.py"]

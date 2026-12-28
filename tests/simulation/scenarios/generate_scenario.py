@@ -8,7 +8,7 @@ import sys
 from typing import Any, Dict, Optional
 
 # ─── path setup ──────────────────────────────────────────────────────────────
-# This file lives at tests/battery/scenarios/generate_scenario.py.
+# This file lives at tests/simulation/scenarios/generate_scenario.py.
 # All scenario-generation config now lives locally in scenario_config.py, so
 # no dependency on online2/config.py (the live scheduler's runtime config) is
 # needed here — the two are intentionally decoupled.
@@ -91,7 +91,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         default=None,
-        help="Path for generated scenario JSON. Defaults to tests/battery/scenarios/json/scenario_seed_<SEED>.json.",
+        help="Path for generated scenario JSON. Defaults to tests/simulation/scenarios/json/scenario_seed_<SEED>.json.",
     )
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--total-slots", type=int, default=int(cfg.TOTAL_SLOTS))

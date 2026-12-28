@@ -6,7 +6,7 @@ use carbonshift_rs::shared_state::SharedState;
 use carbonshift_rs::types::{Assignment, Request};
 /// Integration test: full slot-by-slot scheduling of the canonical scenario.
 ///
-/// Loads `tests/battery/scenarios/scenario_seed_2026.json` from the Python test
+/// Loads `tests/simulation/scenarios/scenario_seed_2026.json` from the Python test
 /// suite, groups requests by arrival slot, and processes them with the
 /// CarbonShift DP solver.
 ///
@@ -233,7 +233,7 @@ fn scenario_seed_2026_all_requests_scheduled_correctly() {
     // Locate the scenario file relative to the manifest directory.
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let scenario_path = format!(
-        "{}/../tests/battery/scenarios/json/scenario_seed_2026.json",
+        "{}/../tests/simulation/scenarios/json/scenario_seed_2026.json",
         manifest_dir
     );
 

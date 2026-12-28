@@ -149,7 +149,7 @@ for both online strategies (`dp`, `bandit`, `ant_colony`, `singleton_best`,
 `hazard`, `2f`, `2f_replan`, `random_slotflav`, `random_flav`) and offline
 baselines (`offline_*`, including `offline_2f`). These simulation-only settings
 do not change client emulation. See the
-[simulation battery guide](tests/battery/README.md) for configuration,
+[simulation battery guide](tests/simulation/README.md) for configuration,
 strategy semantics, and test instructions.
 
 ## Documentation

@@ -1,7 +1,7 @@
 """Default configuration values for benchmark scenario generation.
 
 Single source of truth for every parameter used by `generate_scenario.py`
-and by `tests/battery/run_battery.py`'s `_generate_scenario()` helper.
+and by `tests/simulation/run_battery.py`'s `_generate_scenario()` helper.
 
 These defaults are intentionally **decoupled** from `online2/config.py`
 (the live scheduler's runtime configuration): a benchmark scenario describes

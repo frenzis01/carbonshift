@@ -64,7 +64,7 @@ python tests/emulation/run_emulations.py 30 --pattern flat --carbon-pattern sinu
 python tests/emulation/run_emulations.py 30 --capacity-tier-factors 1.0 1.75 --dry-run
 ```
 
-The provider is configured when the shell launcher starts Compose; it exports `PROVIDER_GENERATOR_PATTERN`, `PROVIDER_GENERATOR_REQUEST_ALIGNMENT`, `PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION`, and `PROVIDER_GENERATOR_REQUEST_PATTERN_START` before starting the provider. If you start Compose manually, set those variables in the shell or `.env` before `docker compose up`. Their defaults are in `services/provider/app/config.py` and the `provider` service in `docker-compose.yml`. The battery reference has analogous settings in `tests/battery/multiple_runs.py` (`CARBON_REQUEST_ALIGNMENT`, `CARBON_PHASE_SHIFT_FRACTION`, `REQUEST_PATTERN_START`).
+The provider is configured when the shell launcher starts Compose; it exports `PROVIDER_GENERATOR_PATTERN`, `PROVIDER_GENERATOR_REQUEST_ALIGNMENT`, `PROVIDER_GENERATOR_PHASE_SHIFT_FRACTION`, and `PROVIDER_GENERATOR_REQUEST_PATTERN_START` before starting the provider. If you start Compose manually, set those variables in the shell or `.env` before `docker compose up`. Their defaults are in `services/provider/app/config.py` and the `provider` service in `docker-compose.yml`. The battery reference has analogous settings in `tests/simulation/multiple_runs.py` (`CARBON_REQUEST_ALIGNMENT`, `CARBON_PHASE_SHIFT_FRACTION`, `REQUEST_PATTERN_START`).
 
 Capacity tier caps default to 1.0× and 1.75× the average aggregate per-slot request load; the overflow tier remains 5×. Override the two cap factors with `--capacity-tier-factors FIRST SECOND`, for example `--capacity-tier-factors 1.0 2.0`. The factors change the tier caps, not the tier multipliers.
 

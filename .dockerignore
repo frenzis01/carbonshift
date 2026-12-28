@@ -10,7 +10,7 @@
 !rust/src/**
 
 # Battery runner
-!tests/battery/multiple_runs.py
-!tests/battery/run_battery.py
-!tests/battery/battery_config.json
-!tests/battery/scenarios/**
+!tests/simulation/multiple_runs.py
+!tests/simulation/run_battery.py
+!tests/simulation/battery_config.json
+!tests/simulation/scenarios/**

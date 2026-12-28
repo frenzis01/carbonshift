@@ -3,7 +3,7 @@
   "client_url": "http://localhost:8100",
   "provider_url": "http://localhost:9100",
   "executor_url": "http://localhost:9000",
-  "output_dir": "tests/battery/results",
+  "output_dir": "tests/simulation/results",
   "poll_interval_seconds": 1.0,
   "poll_timeout_seconds": 300,
   "scenarios": [

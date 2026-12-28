@@ -5,11 +5,11 @@ without arguments, with its own module-level constants and knob grids. This
 file only adds *data*: one `Experiment` per row of the test table, selectable
 with `--test <index>`.
 
-    python tests/battery/multiple_runs.py --list
-    python tests/battery/multiple_runs.py --test 21 --dry-run
-    python tests/battery/multiple_runs.py --test 21
-    python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
-    python tests/battery/multiple_runs.py --test 30 --set phases.2f.online_batch_sizes=[100,200]
+    python tests/simulation/multiple_runs.py --list
+    python tests/simulation/multiple_runs.py --test 21 --dry-run
+    python tests/simulation/multiple_runs.py --test 21
+    python tests/simulation/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+    python tests/simulation/multiple_runs.py --test 30 --set phases.2f.online_batch_sizes=[100,200]
 
 To add a test, add one entry to `EXPERIMENTS` (copy a similar one, or derive it
 with `dataclasses.replace`). Nothing else needs to change.

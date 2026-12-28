@@ -13,14 +13,14 @@ the script without arguments behaves exactly as before, driven by its
 constants and `battery_config.json`.
 
 ```sh
-python tests/battery/multiple_runs.py --list                  # the catalogue
-python tests/battery/multiple_runs.py --test 21 --dry-run     # show the settings, run nothing
-python tests/battery/multiple_runs.py --test 21               # run it
-python tests/battery/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
-python tests/battery/multiple_runs.py --test 30 --set pattern=PS --set phases.2f.online_batch_sizes=[100,200]
-python tests/battery/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
-python tests/battery/multiple_runs.py --test 30b # full compare with DP batch size 1
-python tests/battery/multiple_runs.py --test 30 --phase dp 2f # only some phases
+python tests/simulation/multiple_runs.py --list                  # the catalogue
+python tests/simulation/multiple_runs.py --test 21 --dry-run     # show the settings, run nothing
+python tests/simulation/multiple_runs.py --test 21               # run it
+python tests/simulation/multiple_runs.py --test 21 --set thresholds=[1.0,2.0]
+python tests/simulation/multiple_runs.py --test 30 --set pattern=PS --set phases.2f.online_batch_sizes=[100,200]
+python tests/simulation/multiple_runs.py --test 30 --set phases.dp.batch_sizes=[1]
+python tests/simulation/multiple_runs.py --test 30b # full compare with DP batch size 1
+python tests/simulation/multiple_runs.py --test 30 --phase dp 2f # only some phases
 ```
 
 * **Summary.** A summary of the key settings (patterns, flavours, ACO effort,
@@ -179,9 +179,9 @@ CSV results. To convert an existing results tree, first preview it, then use
 `--safe-run` to test one file while retaining the original:
 
 ```sh
-python tests/battery/compress_per_request.py --dry-run
-python tests/battery/compress_per_request.py --safe-run
-python tests/battery/compress_per_request.py
+python tests/simulation/compress_per_request.py --dry-run
+python tests/simulation/compress_per_request.py --safe-run
+python tests/simulation/compress_per_request.py
 ```
 
 Normal mode recursively converts all matching CSV and JSON reports and removes
@@ -191,9 +191,9 @@ reported as failed and left in place. To restore plain reports, use
 `--decompress`; the dry-run and safe-run options also work in this mode:
 
 ```sh
-python tests/battery/compress_per_request.py --decompress --dry-run
-python tests/battery/compress_per_request.py --decompress --safe-run
-python tests/battery/compress_per_request.py --decompress
+python tests/simulation/compress_per_request.py --decompress --dry-run
+python tests/simulation/compress_per_request.py --decompress --safe-run
+python tests/simulation/compress_per_request.py --decompress
 ```
 
 Decompression removes each `.gz` only after the plain file has been written.
@@ -312,13 +312,13 @@ Example:
 Run a pattern sweep from the repository root:
 
 ```sh
-python tests/battery/multiple_runs.py --phase offline
+python tests/simulation/multiple_runs.py --phase offline
 ```
 
 Run the scenario-pattern and battery-runner unit tests with:
 
 ```sh
-python -m pytest -q tests/battery/test_scenario_patterns.py tests/battery/test_run_battery.py
+python -m pytest -q tests/simulation/test_scenario_patterns.py tests/simulation/test_run_battery.py
 ```
 
 ## Assignment display notebook

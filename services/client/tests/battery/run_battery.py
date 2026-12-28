@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Battery-style, config-driven test runner for the client.
 
-Mirrors the *spirit* of `carbonshift/tests/battery/run_battery.py` (config-
+Mirrors the *spirit* of `carbonshift/tests/simulation/run_battery.py` (config-
 driven scenarios, a timestamped output folder per run, CSV + README
 summaries) but is adapted for this component's very different nature: a
 live, HTTP/async/callback-driven end-to-end test across carbonshift +
@@ -16,8 +16,8 @@ provider drives the client, CarbonShift, and executor in the documented order.
 take as long as `slot_minutes * number_of_slots`.
 
 Usage (from client/):
-    python tests/battery/run_battery.py [--config tests/battery/battery_config.json]
-    python tests/battery/run_battery.py --config tests/battery/battery_config_micro.json
+    python tests/simulation/run_battery.py [--config tests/simulation/battery_config.json]
+    python tests/simulation/run_battery.py --config tests/simulation/battery_config_micro.json
 
 Config file (JSON) — see battery_config.json / battery_config_micro.json for
 full examples:

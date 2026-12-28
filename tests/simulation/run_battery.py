@@ -32,7 +32,7 @@ invocation) whenever at least one phase is enabled, and its cost is then reused
 by every phase so "carbon_saving" is comparable across all of them.
 
 Usage (from the repository root):
-    python tests/battery/run_battery.py [--config tests/battery/battery_config.json]
+    python tests/simulation/run_battery.py [--config tests/simulation/battery_config.json]
 
 Config fields
 -------------

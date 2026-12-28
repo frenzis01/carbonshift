@@ -4,4 +4,4 @@ __pycache__/
 venv/
 data/
 .env
-tests/battery/results/
+tests/simulation/results/

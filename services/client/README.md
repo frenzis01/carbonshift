@@ -202,16 +202,16 @@ curl localhost:8100/metrics/progress
 
 ## Structured tests (battery runner)
 
-For repeatable performance evaluation, whether with a few micro-tests (5–10 requests to check that the architecture works) or larger runs, use the script in `tests/battery/`. It follows the approach of `tests/battery/run_battery.py` (at the repository root) (configuration-driven scenarios, timestamped output directory, CSV, and README) but uses a different output directory and format because it tests HTTP, async processing, and callbacks rather than the standalone Rust solver.
+For repeatable performance evaluation, whether with a few micro-tests (5–10 requests to check that the architecture works) or larger runs, use the script in `tests/simulation/`. It follows the approach of `tests/simulation/run_battery.py` (at the repository root) (configuration-driven scenarios, timestamped output directory, CSV, and README) but uses a different output directory and format because it tests HTTP, async processing, and callbacks rather than the standalone Rust solver.
 
 ```sh
-python tests/battery/run_battery.py --config tests/battery/battery_config_micro.json   # 6 requests, sanity check
-python tests/battery/run_battery.py --config tests/battery/battery_config.json         # mixed scenarios, including one Hugging Face dataset
+python tests/simulation/run_battery.py --config tests/simulation/battery_config_micro.json   # 6 requests, sanity check
+python tests/simulation/run_battery.py --config tests/simulation/battery_config.json         # mixed scenarios, including one Hugging Face dataset
 ```
 
 Each scenario in the configuration file can specify `task`, `count` (number of requests), `per_slot`/`slot_minutes`, `source` (`synthetic` or `dataset`, with the corresponding Hugging Face dataset selected in `app/datasets.py`), `seed`, and `mode` (`realtime` or `emulated`). The flavour cannot be set directly because CarbonShift selects it, but results are reported by flavour through `/metrics/summary`. The runner uses the provider's `/v1/slot` as its reference and, in `emulated` mode, advances the provider rather than CarbonShift or the executor directly so the client, scheduler, and executor receive the same slot and timestamp. Scenario slot durations must match `PROVIDER_SLOT_MINUTES`, `SLOT_DURATION_SECONDS / 60`, and `EXECUTOR_SLOT_MINUTES`; the default scenario files use the 60-minute Compose setting.
 
-Each run writes to `tests/battery/results/<battery_id>_<timestamp>/`:
+Each run writes to `tests/simulation/results/<battery_id>_<timestamp>/`:
 - `battery_config.json`: snapshot of the configuration used.
 - `README.md`: per-scenario summary table (completed/failed/timed-out requests, average quality/confidence, average execution time, and average carbon savings).
 - `results.csv`: the same metrics in tabular form.
