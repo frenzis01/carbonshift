@@ -17,6 +17,8 @@ import pandas as pd
 from matplotlib.patches import Patch
 
 _EXPERIMENT_ID_PATTERN = re.compile(r"^(E\d{2})(?:[_-]|$)")
+PLOT_PREFIX = "emulation"
+PLOT_DISPLAY_WIDTH = 1200
 _AVERAGE_METRICS = (
     "client_count",
     "total_requests",
@@ -31,6 +33,7 @@ _AVERAGE_METRICS = (
     "execution_time_sec_avg",
     "baseline_execution_time_sec_avg",
     "cumulative_executor_time_sec",
+    "cumulative_baseline_executor_time_sec",
     "cumulative_accurate_shadow_time_sec",
     "actual_error_pct_avg",
     "final_global_error_avg",
@@ -123,6 +126,53 @@ def _metric_suffix(value: str) -> str:
 
 def _sum_metric(overalls: list[dict[str, Any]], key: str) -> float:
     return sum(value for row in overalls if (value := _number(row.get(key))) is not None)
+
+
+def _baseline_execution_time_total(clients: list[dict[str, Any]]) -> float | None:
+    """Sum exact per-request baseline durations, falling back for old summaries."""
+    total = 0.0
+    found = False
+    for client in clients:
+        summary = client.get("summary")
+        if not isinstance(summary, dict):
+            continue
+        overall = summary.get("overall")
+        if not isinstance(overall, dict):
+            continue
+
+        baseline_stats = overall.get("baseline_execution_time_sec")
+        exact_sum = _number(baseline_stats.get("sum")) if isinstance(baseline_stats, dict) else None
+        if exact_sum is not None:
+            total += exact_sum
+            found = True
+            continue
+
+        # Older client summaries kept averages but not per-request sums.
+        by_task_flavour = summary.get("by_task_flavour")
+        if isinstance(by_task_flavour, dict):
+            client_total = 0.0
+            client_found = False
+            for metrics in by_task_flavour.values():
+                if not isinstance(metrics, dict):
+                    continue
+                stats = metrics.get("baseline_execution_time_sec")
+                avg = _number(stats.get("avg")) if isinstance(stats, dict) else None
+                completed_count = _number(metrics.get("completed"))
+                if avg is not None and completed_count is not None:
+                    client_total += avg * completed_count
+                    client_found = True
+            if client_found:
+                total += client_total
+                found = True
+                continue
+
+        avg = _number(baseline_stats.get("avg")) if isinstance(baseline_stats, dict) else None
+        completed_count = _number(overall.get("completed"))
+        if avg is not None and completed_count is not None:
+            total += avg * completed_count
+            found = True
+
+    return total if found else None
 
 
 def _weighted_average(
@@ -243,6 +293,7 @@ def aggregate_clients(
     cumulative_executor_time_sec = _number(
         scheduler.get("cumulative_executor_time_sec")
     )
+    cumulative_baseline_executor_time_sec = _baseline_execution_time_total(valid_clients)
     # Prefer the run-level fields, then infer a unanimous config from client
     # summaries for snapshots written before run-level metadata was added.
     if solver_strategy is None or configured_batch_size is None:
@@ -286,6 +337,7 @@ def aggregate_clients(
             overalls, "baseline_execution_time_sec", "completed"
         ),
         "cumulative_executor_time_sec": cumulative_executor_time_sec,
+        "cumulative_baseline_executor_time_sec": cumulative_baseline_executor_time_sec,
         "cumulative_accurate_shadow_time_sec": cumulative_accurate_shadow_time_sec,
         "actual_error_pct_avg": _weighted_average(overalls, "actual_error_pct_avg", "completed"),
         "confidence_avg": _weighted_average(overalls, "confidence", "completed"),
@@ -364,6 +416,7 @@ def _flavour_observations(
 ) -> list[dict[str, Any]]:
     """Pair each saved flavour estimate with its measured execution results."""
     aggregates: dict[tuple[str, str | None, str], dict[str, float]] = {}
+    flavour_display_names: dict[tuple[str, str | None, str], str] = {}
 
     for client in clients:
         task = client.get("task")
@@ -401,24 +454,42 @@ def _flavour_observations(
             for item in learned_flavours
             if isinstance(item, dict) and isinstance(item.get("name"), str)
         }
+        observed_flavours: dict[str, dict[str, Any]] = {}
+        observed_flavour_names: dict[str, str] = {}
         for task_flavour, metrics in groups.items():
             if not isinstance(task_flavour, str) or not isinstance(metrics, dict):
                 continue
             parts = task_flavour.split("/", 1)
-            if len(parts) != 2 or parts[0] != task:
+            if len(parts) != 2 or parts[0].casefold() != task.casefold():
                 continue
-            flavour = parts[1]
-            spec = flavour_specs.get(flavour.casefold(), {})
+            flavour_key = parts[1].casefold()
+            observed_flavours[flavour_key] = metrics
+            observed_flavour_names[flavour_key] = parts[1]
+
+        flavour_names = {
+            flavour_key: item["name"]
+            for flavour_key, item in flavour_specs.items()
+        }
+        for flavour_key, flavour_name in observed_flavour_names.items():
+            flavour_names.setdefault(flavour_key, flavour_name)
+
+        for flavour_key, flavour in flavour_names.items():
+            metrics = observed_flavours.get(flavour_key, {})
+            spec = flavour_specs.get(flavour_key, {})
             assignment_count = _number(metrics.get("count")) or 0.0
             completed_count = _number(metrics.get("completed")) or 0.0
-            estimate_weight = assignment_count or completed_count
-
             estimated_duration = _number(spec.get("duration_sec"))
+            estimated_error = _number(spec.get("error"))
+            estimate_weight = (
+                1.0
+                if estimated_duration is not None or estimated_error is not None
+                else assignment_count or completed_count
+            )
+
             if estimated_duration is None:
                 estimated_duration = _number(
                     metrics.get("forecasted_execution_time_sec")
                 )
-            estimated_error = _number(spec.get("error"))
             if estimated_error is None:
                 estimated_error = _number(metrics.get("forecasted_error_pct"))
 
@@ -433,7 +504,8 @@ def _flavour_observations(
             if measured_error_count is None:
                 measured_error_count = completed_count
 
-            key = (task, profile_id, flavour)
+            key = (task, profile_id, flavour_key)
+            flavour_display_names[key] = flavour
             aggregate = aggregates.setdefault(key, {
                 "assignment_count": 0.0,
                 "estimated_duration_sum": 0.0,
@@ -471,13 +543,14 @@ def _flavour_observations(
                 aggregate["measured_error_count"] += measured_error_count
 
     observations = []
-    for (task, profile_id, flavour), metrics in aggregates.items():
+    for key, metrics in aggregates.items():
+        task, profile_id, _flavour_key = key
         row: dict[str, Any] = {
             "run_id": run_id,
             "learn": learn,
             "task": task,
             "profile_id": profile_id,
-            "flavour": flavour,
+            "flavour": flavour_display_names[key],
             "captured_at_utc": captured_at_utc,
             "flavour_assignment_count": metrics["assignment_count"],
             "learned_duration_sec": metrics["learned_duration_sec"],
@@ -501,6 +574,71 @@ def _flavour_observations(
             row[field] = metrics[numerator] / count if count > 0 else None
         observations.append(row)
     return observations
+
+
+def flavour_comparison_table(observations: pd.DataFrame) -> pd.DataFrame:
+    """Average flavour estimates and measurements across runs into a fixed 3x3 table."""
+    task_names = {
+        "text_generation": "TEXT",
+        "ner": "NER",
+        "question_answering": "QA",
+    }
+    flavour_names = {
+        "accurate": "Accurate",
+        "balanced": "Balanced",
+        "fast": "Fast",
+    }
+    metrics = (
+        "estimated_error_pct",
+        "measured_error_pct",
+        "estimated_duration_sec",
+        "measured_duration_sec",
+    )
+    rows = pd.DataFrame(
+        [
+            {"Task": task_label, "Flavour": flavour_label}
+            for task_label in task_names.values()
+            for flavour_label in flavour_names.values()
+        ]
+    )
+    if observations.empty:
+        return rows
+
+    data = observations.copy()
+    data["Task"] = data["task"].astype(str).str.casefold().map(task_names)
+    data["Flavour"] = data["flavour"].astype(str).str.casefold().map(flavour_names)
+    data = data.dropna(subset=["Task", "Flavour"])
+    if data.empty:
+        return rows
+
+    grouped = data.groupby(["Task", "Flavour"], sort=False)[list(metrics)].mean()
+    rows = rows.set_index(["Task", "Flavour"])
+    rows.loc[grouped.index, list(metrics)] = grouped
+    rows = rows.reset_index()
+
+    for duration, ratio in (
+        ("estimated_duration_sec", "Estimates ratio"),
+        ("measured_duration_sec", "Actual ratio"),
+    ):
+        accurate_duration = (
+            rows.loc[rows["Flavour"] == "Accurate"]
+            .set_index("Task")[duration]
+        )
+        denominator = rows["Task"].map(accurate_duration)
+        rows[ratio] = rows[duration].div(denominator.where(denominator > 0))
+        accurate_rows = rows["Flavour"] == "Accurate"
+        rows.loc[accurate_rows & rows[duration].notna(), ratio] = 1.0
+
+    return rows[[
+        "Task",
+        "Flavour",
+        "estimated_error_pct",
+        "estimated_duration_sec",
+        "Estimates ratio",
+        "measured_error_pct",
+        "measured_duration_sec",
+        "Actual ratio",
+    ]]
 
 
 def _profile_observations(
@@ -764,6 +902,256 @@ def metric_label(column: str) -> str:
     return labels.get(column, column.replace("_", " ").title())
 
 
+_RESULT_COLUMN_LABELS = {
+    "run_id": "Test",
+    "solver_strategy": "Solver",
+    "learn": "Learn",
+    "tasks": "Tasks",
+    "threshold_position": "Calibrated error quantile",
+    "final_global_error_avg_mean": "Final registered overall error (%)",
+    "carbon_saving_pct_mean": "Forecast carbon saving (%)",
+    "actual_carbon_saving_pct_mean": "Actual carbon saving (%)",
+    "carbon_saving_pct_std": "Saving SD (pp)",
+    "fallback_assigned_count_mean": "Fallback-assigned requests",
+    "actual_carbon_cost_mean": "Carbon cost (gCO₂)",
+    "actual_baseline_carbon_cost_mean": "Baseline cost (gCO₂)",
+    "cumulative_executor_time_sec_mean": "Cumulative executor time (s)",
+    "cumulative_baseline_executor_time_sec_mean": "Cumulative baseline executor time (s)",
+    "cumulative_solver_time_ms_mean": "Solver time (ms, cumulative)",
+    "avg_solver_ms_per_batch_mean": "Solver time (ms/batch)",
+    "configured_batch_size": "Configured batch size",
+    "average_batch_size_mean": "Average effective solver batch size",
+    "flavour_count_accurate_mean": "Accurate assignments",
+    "flavour_count_balanced_mean": "Balanced assignments",
+    "flavour_count_fast_mean": "Fast assignments",
+    "run_count": "Repeated runs",
+    "client_count_mean": "Client plans",
+    "total_requests_mean": "Requests",
+}
+_TASK_DISPLAY_NAMES = {
+    "text_generation": "TEXT",
+    "ner": "NER",
+    "question_answering": "QA",
+}
+
+
+def configure_notebook_display() -> None:
+    """Apply consistent typography and table formatting without notebook boilerplate."""
+    plt.rcParams.update({
+        "figure.dpi": 110,
+        "axes.titleweight": "bold",
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+    })
+    pd.set_option("display.max_columns", None)
+    pd.set_option("display.max_rows", 20)
+    pd.set_option("display.float_format", "{:,.2f}".format)
+
+
+def experiment_matrix_dataframe() -> pd.DataFrame:
+    """Build the displayed experiment matrix from the runnable catalogue."""
+    import run_emulations
+
+    solver_names = {
+        "2f": "2F",
+        "2f_replan": "2F with replanning",
+        "dp": "CarbonShift-DP",
+        "bandit": "Bandit",
+    }
+    rows = []
+    for experiment_id, experiment in run_emulations.EXPERIMENTS.items():
+        wave_options = run_emulations._runner_options_for(experiment_id)
+        if wave_options["carbon_pattern"] == "flat":
+            input_pattern = "FLAT"
+        elif wave_options["carbon_request_alignment"] == "phase-opposition":
+            input_pattern = "PO"
+        elif wave_options["carbon_request_alignment"] == "in-phase":
+            input_pattern = "IP"
+        else:
+            input_pattern = wave_options["carbon_request_alignment"].upper()
+        task_names = [
+            _TASK_DISPLAY_NAMES.get(task.casefold(), task)
+            for task in experiment["tasks"]
+        ]
+        rows.append({
+            "ID": f"E{experiment_id}",
+            "Tasks": ", ".join(task_names),
+            # "Client plans": len(experiment["tasks"]),
+            "Solver": solver_names.get(
+                experiment["solver_strategy"],
+                experiment["solver_strategy"],
+            ),
+            "Batch size": run_emulations._batch_size_for(experiment_id),
+            "Threshold q": run_emulations._threshold_position_for(experiment_id, None),
+            # "Seed": run_emulations._seed_for(experiment_id),
+            "Input pattern": input_pattern,
+            "Estimate learning": (
+                "Off" if experiment.get("learn_estimates") is False else "On"
+            ),
+        })
+    return pd.DataFrame(rows)
+
+
+def experiment_matrix_view() -> pd.io.formats.style.Styler:
+    """Format the current catalogue as a compact thesis-ready matrix."""
+    return (
+        experiment_matrix_dataframe()
+        .style.format({"Threshold q": "{:.2f}"})
+        .set_properties(subset=["Tasks"], **{"min-width": "100px", "white-space": "nowrap"})
+        .hide(axis="index")
+    )
+
+
+def summary_coverage_view(
+    analysis_data: dict[str, Any],
+    minimum_repetitions: int,
+) -> pd.io.formats.style.Styler:
+    """Show how many summaries feed the averages."""
+    all_run_averages = analysis_data["all_run_averages"]
+    averaged_runs = analysis_data["averaged_runs"]
+    coverage = pd.DataFrame([{
+        "Summary files found": analysis_data["summary_file_count"],
+        "Files with a run ID": len(analysis_data["run_observations"]),
+        "Unassigned files (not shown)": analysis_data["unassigned_summary_count"],
+        "Run IDs with enough repeats": len(averaged_runs),
+        "Run IDs awaiting repeats": len(all_run_averages) - len(averaged_runs),
+        "Minimum runs required": minimum_repetitions,
+    }])
+    return coverage.style.hide(axis="index")
+
+
+def averaged_results_view(
+    averaged_runs: pd.DataFrame,
+    minimum_repetitions: int,
+):
+    """Build the selected, ordered, thesis-facing averaged-results table."""
+    if averaged_runs.empty:
+        from IPython.display import Markdown
+
+        return Markdown(
+            "**No repeated experiment results are ready to display.** "
+            f"The notebook found no `run_id` group with at least {minimum_repetitions} "
+            "summaries. Individual runs are intentionally hidden."
+        )
+
+    labels = dict(_RESULT_COLUMN_LABELS)
+    flavour_columns = sorted(
+        column for column in averaged_runs
+        if column.startswith("flavour_count_") and column.endswith("_mean")
+    )
+    for column in flavour_columns:
+        flavour = column.removeprefix("flavour_count_").removesuffix("_mean")
+        labels.setdefault(
+            column,
+            f"{flavour.replace('_', ' ').title()} assignments",
+        )
+
+    display_columns = [column for column in labels if column in averaged_runs]
+    results = averaged_runs[display_columns].copy()
+    if "tasks" in results:
+        results["tasks"] = results["tasks"].map(
+            lambda tasks: ", ".join(
+                _TASK_DISPLAY_NAMES.get(task.strip().casefold(), task.strip())
+                for task in str(tasks).split(",")
+            ) if pd.notna(tasks) else tasks
+        )
+    results = results.rename(columns=labels)
+    cost_columns = {
+        label: "{:.4f}"
+        for label in (
+            "Carbon cost (gCO₂)",
+            "Baseline cost (gCO₂)",
+        )
+        if label in results
+    }
+    styler = results.style.format(cost_columns, precision=2, na_rep="—")
+    if "Tasks" in results:
+        styler = styler.set_properties(
+            subset=["Tasks"],
+            **{"min-width": "100px", "white-space": "nowrap"},
+        )
+    return styler.hide(axis="index")
+
+
+def flavour_comparison_view(observations: pd.DataFrame):
+    """Format the fixed task/flavour comparison table for the notebook."""
+    table = flavour_comparison_table(observations).copy()
+    table["estimated_duration_sec"] *= 1000
+    table["measured_duration_sec"] *= 1000
+    return (
+        table.rename(columns={
+            "estimated_error_pct": "Estimated error (%)",
+            "estimated_duration_sec": "Estimated duration (ms)",
+            "measured_error_pct": "Measured error (%)",
+            "measured_duration_sec": "Measured duration (ms)",
+        })
+        .style.format(precision=2, na_rep="—")
+        .hide(axis="index")
+    )
+
+
+def display_comparison_plots(
+    averaged_runs: pd.DataFrame,
+    output_dir: str | Path,
+    *,
+    file_prefix: str | None = None,
+    display_width: int | None = None,
+    group_spacing: float = 1.0,
+) -> None:
+    """Save each comparison plot and display saved PNGs two per notebook row."""
+    from base64 import b64encode
+    from html import escape
+    from IPython.display import HTML, display
+
+    if averaged_runs.empty or "run_id" not in averaged_runs:
+        return
+    file_prefix = file_prefix or PLOT_PREFIX
+    display_width = display_width or PLOT_DISPLAY_WIDTH
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    groups = (
+        ("Text-generation Solver comparison", averaged_runs["run_id"].str.startswith("E0")),
+        ("Named Entity Recognition Solver comparison", averaged_runs["run_id"].str.startswith("E1")),
+        ("Question Answering Solver comparison", averaged_runs["run_id"].str.startswith("E2")),
+        ("Multiclient Solver comparison", averaged_runs["run_id"].str.startswith("E3")),
+        ("Varying Threshold In-Phase", averaged_runs["run_id"].str.startswith("E5")),
+        ("Varying Threshold Phase-Opposition", averaged_runs["run_id"].str.startswith("E6")),
+        ("Varying Threshold Flat Carbon Intensity", averaged_runs["run_id"].str.startswith("E7")),
+    )
+    saved: list[tuple[str, Path, str]] = []
+    for title, selected in groups:
+        group = averaged_runs.loc[selected.fillna(False)]
+        if group.empty:
+            continue
+        figure = plot_emulation_comparison(
+            group,
+            title=title,
+            group_spacing=group_spacing,
+        )
+        safe_title = "_".join(title.casefold().split())
+        file_path = output_path / f"{file_prefix}_{safe_title}.png"
+        try:
+            figure.savefig(file_path, format="png", dpi=figure.dpi, bbox_inches="tight")
+        finally:
+            plt.close(figure)
+        saved.append((
+            title,
+            file_path,
+            b64encode(file_path.read_bytes()).decode("ascii"),
+        ))
+
+    for row_start in range(0, len(saved), 2):
+        figures = "".join(
+            f"<img src='data:image/png;base64,{image_data}' "
+            f"style='display:block;width:100%;max-width:{display_width // 2}px;height:auto'></figure>"
+            for title, _file_path, image_data in saved[row_start:row_start + 2]
+        )
+        display(HTML(
+            "<div style='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));"
+            f"gap:16px;align-items:start'>{figures}</div>"
+        ))
+
+
 _SOLVER_ALIASES = {
     "2f": "2F",
     "2f_replan": "2F_REP",
@@ -1023,7 +1411,7 @@ def plot_emulation_comparison(
                 ha="center",
                 va="bottom" if value >= 0 else "top",
                 rotation=90,
-                fontsize=9,
+                fontsize=15,
                 annotation_clip=False,
             )
 
@@ -1032,37 +1420,48 @@ def plot_emulation_comparison(
     upper = max(100.0, float(bounds.max())) + 20.0
     ax.set_ylim(lower, upper)
     ax.set_xlim(group_positions[0] - 0.6, group_positions[-1] + 0.6)
-    ax.set_xticks(group_positions, labels, rotation=0, ha="center", fontsize=8)
+    ax.set_xticks(group_positions, labels, rotation=0, ha="center", fontsize=15)
     ax.set_ylabel(
         "Relative height (seconds share a scale; non-DP solver milliseconds use a separate scale)"
     )
-    ax.set_xlabel("Test details (one field per line)")
+    # ax.set_xlabel("Test details (one field per line)")
     ax.grid(axis="y", alpha=0.25)
     ax.set_axisbelow(True)
     ax.legend(
         handles=legend_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 1.14),
+        bbox_to_anchor=(0.5, 1.11),
         ncol=3,
         frameon=False,
-        fontsize=8,
+        fontsize=15,
     )
     fig.suptitle(
         title,
         weight="bold",
+        fontsize=20,
         y=0.995,
     )
-    fig.subplots_adjust(left=0.08, right=0.99, top=0.84, bottom=0.22)
+    fig.subplots_adjust(left=0.08, right=0.99, top=0.90, bottom=0.22)
     return fig
 
 
 __all__ = [
     "average_repeated_runs",
+    "display_comparison_plots",
+    "averaged_results_view",
+    "configure_notebook_display",
+    "flavour_comparison_table",
+    "flavour_comparison_view",
+    "experiment_matrix_dataframe",
+    "experiment_matrix_view",
     "comparison_dataframe",
     "discover_summary_files",
     "load_averaged_emulation_data",
     "metric_label",
     "plot_emulation_comparison",
+    "PLOT_DISPLAY_WIDTH",
+    "PLOT_PREFIX",
     "resolve_snapshot_directory",
+    "summary_coverage_view",
     "summary_run_id",
 ]

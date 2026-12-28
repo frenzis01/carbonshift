@@ -342,13 +342,17 @@ def test_summary_includes_execution_time_and_carbon_saving_stats(tmp_path):
     tracker = make_tracker(tmp_path)
     tracker.add(TrackedRequest("1", "text_generation", 30.0, datetime.now(timezone.utc),
                                 make_ack(flavour="Fast", carbon_cost=1.5, baseline_carbon_cost=3.0)))
+    tracker.add(TrackedRequest("2", "text_generation", 30.0, datetime.now(timezone.utc),
+                                make_ack(flavour="Fast", carbon_cost=1.5, baseline_carbon_cost=3.0)))
     tracker.on_callback("1", True, {"execution_time_sec": 2.0, "baseline_execution_time_sec": 4.0}, None)
+    tracker.on_callback("2", True, {"execution_time_sec": 3.0, "baseline_execution_time_sec": 6.0}, None)
 
     summary = tracker.summary()
     group = summary["by_task_flavour"]["text_generation/Fast"]
-    assert group["execution_time_sec"]["avg"] == 2.0
-    assert group["baseline_execution_time_sec"]["avg"] == 4.0
-    assert group["baseline_carbon_cost"] == 3.0
+    assert group["execution_time_sec"]["avg"] == 2.5
+    assert group["baseline_execution_time_sec"]["avg"] == 5.0
+    assert group["baseline_execution_time_sec"]["sum"] == 10.0
+    assert group["baseline_carbon_cost"] == 6.0
     assert group["carbon_saving_pct"] == 50.0
 
 

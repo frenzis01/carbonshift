@@ -321,6 +321,11 @@ class RequestTracker:
         
         total_actual_carbon_cost = sum(actual_carbon)
         total_actual_baseline_carbon_cost = sum(actual_baseline_carbon)
+        baseline_execution_time_stats = _stats(baseline_exec_time)
+        baseline_execution_time_stats["sum"] = round(
+            sum(baseline_exec_time),
+            ROUND_DIGITS,
+        )
         actual_carbon_saving_value = None
         if total_actual_baseline_carbon_cost:
             actual_carbon_saving_value = ((total_actual_baseline_carbon_cost - total_actual_carbon_cost)
@@ -365,7 +370,7 @@ class RequestTracker:
             "actual_error_pct_avg": round(actual_error_pct_avg, ROUND_DIGITS) if actual_error_pct_avg is not None else None,
             "actual_error_count": len(actual_error_pct),
             "execution_time_sec": _stats(exec_time),
-            "baseline_execution_time_sec": _stats(baseline_exec_time),
+            "baseline_execution_time_sec": baseline_execution_time_stats,
             "carbon_cost": round(sum(carbon), ROUND_DIGITS),
             "baseline_carbon_cost": round(sum(baseline_carbon), ROUND_DIGITS),
             "carbon_saving_pct": round(carbon_saving_value, ROUND_DIGITS) if carbon_saving_value is not None else None,

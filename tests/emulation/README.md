@@ -17,6 +17,12 @@ python tests/emulation/run_emulations.py
 # Run all experiments five times, with repetitions 0 through 4.
 bash tests/emulation/run_emulations_five_reps.sh
 
+# Preview all experiments five times and force previews for existing seeds.
+bash tests/emulation/run_emulations_five_reps.sh --dry-run --force
+
+# Run only tests 00 and 01 five times, skipping already-saved experiment/seed pairs.
+bash tests/emulation/run_emulations_five_reps.sh 00 01 --skip
+
 # Run only selected experiments, in the order supplied.
 python tests/emulation/run_emulations.py 00 01 30
 
@@ -33,6 +39,8 @@ python tests/emulation/run_emulations.py 10 11 --no-learn-estimates
 python tests/emulation/run_emulations.py 30 --pattern flat --carbon-pattern sinusoidal \
   --carbon-request-alignment phase-opposition --capacity-tier-factors 1.0 1.75
 ```
+
+The five-repetition wrapper forwards catalogue options such as `--dry-run`, `--skip`, and `--force` to each repetition. It always selects repetitions 0 through 4; do not pass `--rep`.
 
 `--rep X` adds `X` to each experiment's configured seed (including test-specific seeds). The effective seed is passed to the runner, stored in both JSON documents, and included in both filenames as `_seedN`. Before starting, the catalogue checks for an existing summary with the same experiment ID and seed. For older catalogue summaries without seed metadata, it assumes that experiment's configured base seed. By default, any match aborts the invocation before any test starts, including `--dry-run`, and reports the matching summary path. Use `--skip` to omit tests with a matching summary, or `--force` to rerun matching tests. A dry run with `--force` reports the matches and previews those commands; dry run with `--skip` shows which tests it would omit. Duplicate detection is per experiment ID and seed, so different solver tests may share a seed for paired comparisons.
 

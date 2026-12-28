@@ -14,7 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from emulation_analysis_helpers import (
     average_repeated_runs,
+    averaged_results_view,
     comparison_dataframe,
+    display_comparison_plots,
+    experiment_matrix_dataframe,
+    experiment_matrix_view,
+    flavour_comparison_table,
     load_averaged_emulation_data,
     plot_emulation_comparison,
     summary_run_id,
@@ -43,7 +48,7 @@ def _summary(
         "ack_latency_seconds": {"avg": 0.2},
         "end_to_end_seconds": {"avg": 4.0},
         "execution_time_sec": {"avg": 0.5},
-        "baseline_execution_time_sec": {"avg": 0.8},
+        "baseline_execution_time_sec": {"avg": 0.8, "sum": count * 0.8},
         "actual_error_pct_avg": 3.0,
         "confidence": {"avg": 0.9},
         "quality_score": {"avg": 0.8},
@@ -124,6 +129,70 @@ def test_run_id_reads_summary_field_then_legacy_experiment_filename():
     assert summary_run_id({}, Path("snapshot_0115_33_abcdef_summary.json")) is None
 
 
+def test_experiment_matrix_is_built_from_the_runner_catalogue():
+    import run_emulations
+
+    matrix = experiment_matrix_dataframe()
+
+    assert matrix["ID"].tolist() == [f"E{experiment_id}" for experiment_id in run_emulations.EXPERIMENTS]
+    assert matrix.loc[matrix["ID"] == "E32", "Tasks"].item() == "TEXT, QA, NER"
+    assert matrix.loc[matrix["ID"] == "E50", "Input pattern"].item() == "IP"
+    assert matrix.loc[matrix["ID"] == "E60", "Input pattern"].item() == "PO"
+    assert matrix.loc[matrix["ID"] == "E70", "Input pattern"].item() == "FLAT"
+    assert matrix.loc[matrix["ID"] == "E32", "Batch size"].item() == 4
+    assert matrix.loc[matrix["ID"] == "E34", "Estimate learning"].item() == "Off"
+    assert "Tasks" in experiment_matrix_dataframe().columns
+    assert "white-space: nowrap" in experiment_matrix_view().to_html()
+
+
+def test_results_view_keeps_task_names_on_one_line():
+    results = pd.DataFrame([{
+        "run_id": "E30",
+        "tasks": "text_generation, question_answering, ner",
+        "solver_strategy": "2f",
+        "learn": True,
+    }])
+
+    html = averaged_results_view(results, minimum_repetitions=1).to_html()
+
+    assert "min-width: 100px" in html
+    assert "white-space: nowrap" in html
+    assert "TEXT, QA, NER" in html
+
+
+def test_notebook_display_helpers_save_and_group_comparison_plots(tmp_path, monkeypatch):
+    import emulation_analysis_helpers as helpers
+
+    rows = []
+    for run_id in ("E00", "E10", "E20", "E30", "E50"):
+        row = {
+            "run_id": run_id,
+            "learn": True,
+            "solver_strategy": "dp",
+            "tasks": "ner",
+            "threshold_position": 0.4,
+            "cumulative_solver_time_ms_mean": 10.0,
+            "cumulative_executor_time_sec_mean": 1.0,
+            "total_elapsed_seconds_mean": 2.0,
+        }
+        row.update({
+            f"{metric}_mean": 10.0
+            for metric in (
+                "actual_carbon_saving_pct",
+                "carbon_saving_pct",
+                "final_global_error_avg",
+            )
+        })
+        rows.append(row)
+    monkeypatch.setattr(helpers, "plot_emulation_comparison", lambda *args, **kwargs: plt.figure())
+    saved = display_comparison_plots(pd.DataFrame(rows), tmp_path)
+
+    images = list(tmp_path.glob("*.png"))
+    assert saved is None
+    assert len(images) == 5
+    assert all(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for path in images)
+
+
 def test_averages_repeated_runs_and_hides_single_run_groups(tmp_path):
     (tmp_path / "first_summary.json").write_text(
         json.dumps(_summary("E10", count=10, cost=40.0, baseline=100.0, elapsed_seconds=10.0)),
@@ -159,6 +228,7 @@ def test_averages_repeated_runs_and_hides_single_run_groups(tmp_path):
     assert row["threshold_position"] == 0.4
     assert row["total_elapsed_seconds_mean"] == pytest.approx(15.0)
     assert row["cumulative_executor_time_sec_mean"] == pytest.approx(3.75)
+    assert row["cumulative_baseline_executor_time_sec_mean"] == pytest.approx(12.0)
     assert row["final_global_error_avg_mean"] == pytest.approx(3.0)
     assert row["fallback_assigned_count_mean"] == pytest.approx(2.0)
     assert row["flavour_count_accurate_mean"] == 8
@@ -180,6 +250,23 @@ def test_averages_repeated_runs_and_hides_single_run_groups(tmp_path):
     assert flavour_row["measured_duration_sec_mean"] == pytest.approx(0.03)
     assert flavour_row["estimated_error_pct_mean"] == pytest.approx(41.0)
     assert flavour_row["measured_error_pct_mean"] == pytest.approx(42.0)
+
+
+def test_baseline_executor_time_falls_back_for_summaries_without_exact_sum(tmp_path):
+    summary = _summary("E10", count=10, cost=40.0, baseline=100.0)
+    overall_baseline = summary["clients"][0]["summary"]["overall"]["baseline_execution_time_sec"]
+    overall_baseline.pop("sum")
+    flavour_metrics = summary["clients"][0]["summary"]["by_task_flavour"]["ner/Balanced"]
+    flavour_metrics["completed"] = 10
+    flavour_metrics["baseline_execution_time_sec"] = {"avg": 0.8}
+    (tmp_path / "E10_legacy_summary.json").write_text(
+        json.dumps(summary),
+        encoding="utf-8",
+    )
+
+    data = load_averaged_emulation_data(tmp_path, minimum_repetitions=1)
+
+    assert data["averaged_runs"].loc[0, "cumulative_baseline_executor_time_sec_mean"] == pytest.approx(8.0)
 
 
 def test_learning_mode_is_a_separate_column_and_aggregation_group(tmp_path):
@@ -297,18 +384,18 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
     try:
         assert len(figure.axes) == 1
         axis = figure.axes[0]
-        assert len(axis.patches) == 12
+        assert len(axis.patches) == 10
         assert max(patch.get_width() for patch in axis.patches) < 0.15
         assert [
             patch.get_linewidth() for patch in axis.patches
-        ] == [0.0, 0.0, 0.6, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        ] == [0.0, 0.0, 0.6, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         assert [(patch.get_hatch() or "") for patch in axis.patches] == [
-            "", "", "/", "/", "", "", "", "", "", "", "", "",
+            "", "", "/", "/", "", "", "", "", "", "",
         ]
-        assert axis.patches[2].get_hatch_linewidth() == 2.0
-        assert axis.patches[3].get_hatch_linewidth() == 2.0
+        assert axis.patches[2].get_hatch_linewidth() == 6.0
+        assert axis.patches[3].get_hatch_linewidth() == 6.0
         errorbars = [container for container in axis.containers if hasattr(container, "lines")]
-        assert len(errorbars) == 6
+        assert len(errorbars) == 5
         assert all(not container.lines[1] for container in errorbars)
         assert [
             to_hex(container.lines[2][0].get_colors()[0])
@@ -320,19 +407,18 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
                 "#a5d6a7",
                 "#1976d2",
                 "#8b008b",
-                "#4527a0",
                 "#c62828",
             )
         ]
         centers = [patch.get_x() + patch.get_width() / 2 for patch in axis.patches]
         first_test = sorted(center for center in centers if center < 0.5)
         second_test = sorted(center for center in centers if center >= 0.5)
-        assert len(first_test) == len(second_test) == 6
+        assert len(first_test) == len(second_test) == 5
         assert max(first_test) < min(second_test)
         assert (sum(second_test) / len(second_test)) - (sum(first_test) / len(first_test)) == pytest.approx(1.5)
         assert figure.axes[0].patches[4].get_height() == pytest.approx(10.0)
         assert figure.axes[0].patches[6].get_height() == pytest.approx(20.0)
-        assert figure.axes[0].patches[8].get_height() == pytest.approx(40.0)
+        assert figure.axes[0].patches[8].get_height() == pytest.approx(100.0)
         assert figure.axes[0].patches[5].get_height() == pytest.approx(100.0)
         labels = [label.get_text() for label in axis.get_xticklabels()]
         assert labels[0] == "E00\nDP\nTEXT, QA, NER\nq=0.4"
@@ -345,9 +431,8 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
         assert "2.00 s" in annotations
         assert "100.0 ms" in annotations
         assert "4.0 s" in annotations
-        assert "8.0 s" in annotations
         value_label = next(text for text in axis.texts if text.get_text() == "2.00 s")
-        assert value_label.get_fontsize() == 9
+        assert value_label.get_fontsize() == 15
         assert value_label.get_position()[1] == 8
         assert figure.dpi >= 180
         assert "Emulation comparison" in figure._suptitle.get_text()
@@ -358,7 +443,6 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
             "Forecast carbon saving (%)",
             "Cumulative solver time (DP in s; others in ms)",
             "Cumulative executor time (s)",
-            "Total elapsed time (s)",
             "Final error (%)",
         ]
         assert [to_hex(patch.get_facecolor()) for patch in axis.patches] == [
@@ -368,7 +452,6 @@ def test_combined_comparison_plot_shares_seconds_scale_and_formats_dp_solver_sec
                 "#a5d6a7",
                 "#1976d2",
                 "#8b008b",
-                "#4527a0",
                 "#c62828",
             )
             for _ in range(2)
@@ -421,3 +504,100 @@ def test_comparison_dataframe_matches_plot_labels_and_units():
     assert table.loc[0, "Forecast saving (%)"] == 22.0
     assert table.loc[0, "Actual saving (%)"] == 19.0
     assert table.loc[0, "Elapsed time (s)"] == 80.0
+
+
+def test_flavour_comparison_averages_runs_case_insensitively_into_nine_rows():
+    observations = pd.DataFrame([
+        {
+            "run_id": "E00",
+            "task": "text_generation",
+            "flavour": "Accurate",
+            "estimated_error_pct": 1.0,
+            "estimated_duration_sec": 2.0,
+            "measured_error_pct": 3.0,
+            "measured_duration_sec": 4.0,
+        },
+        {
+            "run_id": "E01",
+            "task": "TEXT_GENERATION",
+            "flavour": "accurate",
+            "estimated_error_pct": 3.0,
+            "estimated_duration_sec": 4.0,
+            "measured_error_pct": 5.0,
+            "measured_duration_sec": 6.0,
+        },
+        {
+            "run_id": "E00",
+            "task": "text_generation",
+            "flavour": "Balanced",
+            "estimated_error_pct": 10.0,
+            "estimated_duration_sec": 6.0,
+            "measured_error_pct": 12.0,
+            "measured_duration_sec": 8.0,
+        },
+        {
+            "run_id": "E01",
+            "task": "TEXT_GENERATION",
+            "flavour": "balanced",
+            "estimated_error_pct": 12.0,
+            "estimated_duration_sec": 8.0,
+            "measured_error_pct": 14.0,
+            "measured_duration_sec": 10.0,
+        },
+        {
+            "run_id": "E30",
+            "task": "ner",
+            "flavour": "BALANCED",
+            "estimated_error_pct": 20.0,
+            "estimated_duration_sec": 0.2,
+            "measured_error_pct": 22.0,
+            "measured_duration_sec": 0.25,
+        },
+        {
+            "run_id": "E31",
+            "task": "question_answering",
+            "flavour": "Fast",
+            "estimated_error_pct": 30.0,
+            "estimated_duration_sec": 0.1,
+            "measured_error_pct": 32.0,
+            "measured_duration_sec": 0.12,
+        },
+    ])
+
+    table = flavour_comparison_table(observations)
+
+    assert len(table) == 9
+    assert list(table[["Task", "Flavour"]].itertuples(index=False, name=None)) == [
+        (task, flavour)
+        for task in ("TEXT", "NER", "QA")
+        for flavour in ("Accurate", "Balanced", "Fast")
+    ]
+    text_accurate = table[(table["Task"] == "TEXT") & (table["Flavour"] == "Accurate")].iloc[0]
+    assert text_accurate["estimated_error_pct"] == pytest.approx(2.0)
+    assert text_accurate["estimated_duration_sec"] == pytest.approx(3.0)
+    assert text_accurate["measured_error_pct"] == pytest.approx(4.0)
+    assert text_accurate["measured_duration_sec"] == pytest.approx(5.0)
+    text_balanced = table[(table["Task"] == "TEXT") & (table["Flavour"] == "Balanced")].iloc[0]
+    assert text_balanced["Estimates ratio"] == pytest.approx(7 / 3)
+    assert text_balanced["Actual ratio"] == pytest.approx(1.8)
+    assert text_accurate["Estimates ratio"] == pytest.approx(1.0)
+    assert text_accurate["Actual ratio"] == pytest.approx(1.0)
+    assert pd.isna(table.loc[(table["Task"] == "NER") & (table["Flavour"] == "Accurate"), "measured_error_pct"]).all()
+
+
+def test_flavour_observations_include_unassigned_profile_flavours(tmp_path):
+    summary = _summary("E10", count=10, cost=40.0, baseline=100.0)
+    profile = summary["clients"][0]["summary"]["scheduler"]["profiles"]["ner-calibrated-v2"]
+    profile["flavours"] = [
+        {"name": "Accurate", "duration_sec": 0.03, "error": 1.0},
+        {"name": "Balanced", "duration_sec": 0.02, "error": 10.0},
+        {"name": "Fast", "duration_sec": 0.01, "error": 20.0},
+    ]
+    (tmp_path / "E10_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    data = load_averaged_emulation_data(tmp_path, minimum_repetitions=1)
+    observations = data["flavour_observations"]
+
+    assert observations["flavour"].tolist() == ["Accurate", "Balanced", "Fast"]
+    assert observations.loc[observations["flavour"] == "Fast", "estimated_error_pct"].iloc[0] == 20.0
+    assert pd.isna(observations.loc[observations["flavour"] == "Fast", "measured_error_pct"].iloc[0])
