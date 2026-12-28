@@ -12,14 +12,14 @@ env/
 **/scenario_seed_*.json
 
 rust/target/
-tests/battery/results
-tests/battery/output
-tests/battery/scenarios/json
+tests/simulation/results
+tests/simulation/output
+tests/simulation/scenarios/json
 snapshots/
-tests/battery/EvaluationTest.md
-tests/battery/battery_config_*.json
-tests/battery/TEST_structure*.md
-tests/battery/multi_analysis_B.ipynb
+tests/simulation/EvaluationTest.md
+tests/simulation/battery_config_*.json
+tests/simulation/TEST_structure*.md
+tests/simulation/multi_analysis_B.ipynb
 
 rust/src/bin/nshift.rs
 rust/src/bin/run_nshift_speed.rs

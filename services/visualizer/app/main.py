@@ -20,7 +20,7 @@ from .data import get_dashboard_data
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("visualizer.main")
 
-app = FastAPI(title="Carbonshift Live Visualizer")
+app = FastAPI(title="FLACS Live Visualizer")
 
 
 class SnapshotExportRequest(BaseModel):
@@ -274,7 +274,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Carbonshift Visualizer</title>
+  <title>FLACS Visualizer</title>
   <!-- Plotly.js -->
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <style>
@@ -551,7 +551,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
   <header>
     <div class="header-title">
-      <h1>Carbonshift Scheduler Monitor</h1>
+      <h1>FLACS Monitor</h1>
       <span class="badge" id="live-badge">● Live Polling</span>
     </div>
 
@@ -1726,7 +1726,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       Plotly.react('input-plot', traces, layout, config);
     }
 
-    // The visualizer is intentionally usable without CarbonShift; live data
+    // The visualizer is intentionally usable without FLACS; live data
     // requests degrade to the empty/cached dashboard while snapshots stay local.
     refreshSnapshots().catch(error => {
       console.error("Snapshot list error:", error);
